@@ -1,0 +1,27 @@
+// The folder `file.temp_dir` makes has one path: the one it gives, the one a program in it sees as
+// its current folder, and its real one, though the way to macOS's temporary folder, and here to
+// `TMPDIR`, goes through a symbolic link.
+import file
+import fs
+import os
+import process
+
+@blocking
+fn main(): Result<void> {
+    if os.args().len > 1 {
+        const dir = file.temp_dir("uni-real-")?
+        const inside = process.command("pwd", ["-P"]).cwd(dir).output_blocking()?
+        print("dir: {dir == file.real_path(dir)?} {dir == inside.text().trim()}")
+        const f = file.temp_file("uni-real-")?
+        print("file: {f == file.real_path(f)?}")
+        fs.remove(dir)?
+        fs.remove(f)?
+        return
+    }
+    const top = file.temp_dir("uni-real-")?
+    fs.create_dir("{top}/there")?
+    file.symlink("{top}/there", "{top}/link")?
+    const out = process.command(os.args()[0], ["again"]).env("TMPDIR", "{top}/link").output_blocking()?
+    print(out.text().trim())
+    file.remove_all(top)?
+}

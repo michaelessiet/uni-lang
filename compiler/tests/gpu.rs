@@ -5,6 +5,10 @@
 //! or the shader tools are missing, a test says so and passes, unless `UNI_REQUIRE_GPU=1`, as
 //! CI on Linux sets it.
 
+#[path = "support/skipped.rs"]
+mod skipped;
+
+use skipped::skipped;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -47,7 +51,7 @@ fn scratch(name: &str) -> PathBuf {
 fn shaders_match_their_sources() {
     if !on_path("glslangValidator") || !on_path("spirv-cross") {
         assert!(!gpu_required(), "UNI_REQUIRE_GPU=1, and glslangValidator or spirv-cross is missing");
-        eprintln!("skipped: glslangValidator or spirv-cross is missing (apt install glslang-tools spirv-cross)");
+        skipped!("glslangValidator or spirv-cross is missing (apt install glslang-tools spirv-cross)");
         return;
     }
     let out = Command::new("python3").arg("compiler/std/ui/shaders/build.py").arg("--check").current_dir(root()).output().expect("run python3");
@@ -61,6 +65,7 @@ fn shaders_match_their_sources() {
 #[test]
 fn the_shaders_come_compiled_on_macos() {
     if !cfg!(target_os = "macos") {
+        skipped!("a Metal library is made on macOS only");
         return;
     }
     let dir = scratch("metallib");
@@ -112,7 +117,7 @@ fn main() {
     let run = Command::new(&exe).output().expect("run the program");
     let said = text(&run.stdout);
     if said.starts_with("no Metal device") {
-        eprintln!("skipped: {}", said.trim());
+        skipped!("{}", said.trim());
         return;
     }
     if toolchain {
@@ -121,7 +126,7 @@ fn main() {
     } else {
         assert!(log.contains("the shaders are compiled when the program runs: `xcrun metal`"), "{}", log);
         assert_eq!(said.trim(), "no library");
-        eprintln!("no Metal toolchain here (xcodebuild -downloadComponent MetalToolchain): only the fallback was tested");
+        skipped!("no Metal toolchain here (xcodebuild -downloadComponent MetalToolchain): only the fallback was tested");
     }
 }
 
@@ -135,7 +140,7 @@ fn ui_run_renders_a_png() {
     assert!(out.status.success(), "{}", err);
     if err.contains("cannot open a GPU") {
         assert!(!gpu_required(), "UNI_REQUIRE_GPU=1, and: {}", err);
-        eprintln!("skipped: {}", err.trim());
+        skipped!("{}", err.trim());
         return;
     }
     assert!(err.is_empty(), "{}", err);
@@ -207,7 +212,7 @@ test "a square" {{
     let out = uni(&["test", rel], &[("UNI_UPDATE_GOLDEN", "1")]);
     if text(&out.stdout).contains("no GPU") {
         assert!(!gpu_required(), "UNI_REQUIRE_GPU=1, and there is no GPU");
-        eprintln!("skipped: no Vulkan here");
+        skipped!("no Vulkan here");
         return;
     }
     assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));

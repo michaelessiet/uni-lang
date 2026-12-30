@@ -2,6 +2,10 @@
 //! under `[native]` in `uni.toml`, compiled with the program's compiler and flags, kept in the
 //! build cache and linked. A test whose toolchain is missing says so and passes.
 
+#[path = "support/skipped.rs"]
+mod skipped;
+
+use skipped::skipped;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -201,7 +205,7 @@ fn a_program_with_assets_is_cached() {
 #[test]
 fn native_cache_sees_libraries_and_environment() {
     if !on_path("ar") || !on_path("cc") {
-        eprintln!("skipped: needs ar and cc");
+        skipped!("needs ar and cc");
         return;
     }
     let dir = scratch("libfile");
@@ -334,7 +338,7 @@ fn native_code_under_sanitizers() {
     let out = uni_in(&dir, &["run", "--sanitize=address", "main.uni"]);
     let err = text(&out.stderr);
     if err.contains("cannot build with `--sanitize") {
-        eprintln!("skipped: no C compiler here builds with AddressSanitizer");
+        skipped!("no C compiler here builds with AddressSanitizer");
         return;
     }
     assert!(err.contains("heap-buffer-overflow") && err.contains("bad.c"), "{}", err);
@@ -355,7 +359,7 @@ const MIX_OUT: &str = "3037857804567615596\n";
 #[test]
 fn native_static() {
     if !cfg!(target_os = "linux") {
-        eprintln!("skipped: static executables are made on Linux only");
+        skipped!("static executables are made on Linux only");
         return;
     }
     let dir = scratch("static");
@@ -363,7 +367,7 @@ fn native_static() {
     let out = uni_in(&dir, &["build", "--release", "--static", ".", "-o", "mix"]);
     let err = text(&out.stderr);
     if !out.status.success() && err.contains("cannot build a static program") {
-        eprintln!("skipped: this machine cannot link static programs:\n{}", err);
+        skipped!("this machine cannot link static programs:\n{}", err);
         return;
     }
     assert!(out.status.success(), "{}", err);
@@ -382,7 +386,7 @@ fn native_static() {
 #[test]
 fn native_cross_build() {
     if !on_path("zig") && !on_path("aarch64-linux-gnu-gcc") {
-        eprintln!("skipped: no C compiler for aarch64-linux-gnu (zig or aarch64-linux-gnu-gcc)");
+        skipped!("no C compiler for aarch64-linux-gnu (zig or aarch64-linux-gnu-gcc)");
         return;
     }
     let dir = scratch("cross");
@@ -396,7 +400,7 @@ fn native_cross_build() {
         let ran = Command::new("qemu-aarch64").arg("-L").arg(sysroot).arg(dir.join("mix")).output().unwrap();
         assert_eq!(text(&ran.stdout), MIX_OUT, "{}", text(&ran.stderr));
     } else {
-        eprintln!("qemu-aarch64 is missing; the aarch64 executable was built but not run");
+        skipped!("qemu-aarch64 is missing; the aarch64 executable was built but not run");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -447,7 +451,7 @@ fn native_release_builds_are_reproducible() {
 #[test]
 fn native_objective_c() {
     if !cfg!(target_os = "macos") {
-        eprintln!("skipped: Objective-C builds on macOS only");
+        skipped!("Objective-C builds on macOS only");
         return;
     }
     let dir = scratch("objc");

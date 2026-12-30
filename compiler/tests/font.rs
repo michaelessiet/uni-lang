@@ -3,6 +3,10 @@
 //! built for another machine, and the builds that cannot have them. A test whose toolchain is
 //! missing says so and passes.
 
+#[path = "support/skipped.rs"]
+mod skipped;
+
+use skipped::skipped;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -33,7 +37,7 @@ fn on_path(tool: &str) -> bool {
 fn font_cross_build() {
     let cross = on_path("aarch64-linux-gnu-gcc") && on_path("aarch64-linux-gnu-g++");
     if !on_path("zig") && !cross {
-        eprintln!("skipped: no C and C++ compilers for aarch64-linux-gnu (zig, or aarch64-linux-gnu-gcc and -g++)");
+        skipped!("no C and C++ compilers for aarch64-linux-gnu (zig, or aarch64-linux-gnu-gcc and -g++)");
         return;
     }
     let dir = root().join("compiler/target/font-test");
@@ -51,7 +55,7 @@ fn font_cross_build() {
             let want = std::fs::read_to_string(root().join(format!("compiler/tests/programs/{}.out", name))).unwrap();
             assert_eq!(text(&ran.stdout), want, "{}", text(&ran.stderr));
         } else {
-            eprintln!("qemu-aarch64 is missing; {} was built but not run", exe.display());
+            skipped!("qemu-aarch64 is missing; {} was built but not run", exe.display());
         }
     }
 }
@@ -61,7 +65,7 @@ fn font_cross_build() {
 #[test]
 fn font_static_needs_a_cxx_compiler() {
     if !cfg!(target_os = "linux") || !on_path("musl-gcc") || on_path("zig") {
-        eprintln!("skipped: this needs Linux with musl-gcc and without zig");
+        skipped!("this needs Linux with musl-gcc and without zig");
         return;
     }
     let out = uni(&["build", "--static", "compiler/tests/programs/std_font_shape.uni", "-o", "/dev/null"], &[]);

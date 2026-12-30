@@ -5,6 +5,10 @@
 #[path = "../src/json.rs"]
 mod json;
 
+#[path = "support/skipped.rs"]
+mod skipped;
+
+use skipped::skipped;
 use json::{obj, Json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -973,7 +977,7 @@ test "a program" {
     let out = text(&uni(&["a.uni", "--changed", "--filter", "pure", "--format", "json"], &[]).stdout);
     let lines: Vec<&str> = out.lines().collect();
     assert!(lines[0].contains("\"name\":\"pure\",\"result\":\"unchanged\""), "{}", out);
-    assert!(lines[1].contains("\"passed\":0,\"failed\":0,\"ignored\":0,\"unchanged\":1,\"unchanged_outside\":0"), "{}", out);
+    assert!(lines[1].contains("\"passed\":0,\"failed\":0,\"ignored\":0,\"skipped\":0,\"unchanged\":1,\"unchanged_outside\":0"), "{}", out);
     assert!(text(&uni(&["a.uni", "--changed", "--format", "junit"], &[]).stdout).contains("skipped=\"5\""));
 
     for (args, env, why) in [
@@ -985,6 +989,90 @@ test "a program" {
         assert_eq!(out.status.code(), Some(2));
         assert!(text(&out.stderr).contains(why), "{}", text(&out.stderr));
     }
+}
+
+/// A test that can't check what it is for here is shown as skipped, with why, and never counted
+/// as passed: one for other systems, by `@target` or its file's name, and one that calls
+/// `testing.skip`. The others in the file still run under their own names. §20/skipped
+/// §20/skip-call
+#[test]
+fn skipped_tests() {
+    let away = if cfg!(target_os = "macos") { "linux" } else { "macos" };
+    let main = r#"@experimental import testing
+import os
+
+fn need(name: str) {
+    if os.env(name) == None {
+        testing.skip("{name} isn't\n  set")
+    }
+}
+
+@target(AWAY)
+test "elsewhere" {
+    assert there() == 1
+}
+
+@target(AWAY)
+fn there(): i64 {
+    return 1
+}
+
+test "wrong" {
+    assert 1 == 2
+}
+
+test "needs a service" {
+    print("looking")
+    need("UNI_TEST_NO_SUCH_SERVICE")
+    assert 1 == 2
+}
+
+@target(unix)
+test "here" {
+    const path = os.env("PATH") ?? testing.skip("no PATH")
+    assert path.len > 0
+}
+
+@target(AWAY)
+@serial
+test "elsewhere too" {
+    assert false
+}
+
+test "last" {
+    assert 3 == 4
+}
+"#
+    .replace("AWAY", away);
+    let s = Scratch::new("skipped", &[("a.uni", &main), (&format!("b.{}.uni", away), "import no_such_module\n\ntest \"another file\" {\n    assert no_such_module.x()\n}\n")]);
+    let uni = |args: &[&str], env: &[(&str, &str)]| s.uni(&[&["test"], args].concat(), env);
+
+    let out = uni(&["a.uni"], &[]);
+    let want = format!("skipped elsewhere: only for {away}\nFAILED  wrong\nlooking\nskipped needs a service: UNI_TEST_NO_SUCH_SERVICE isn't set\nok      here\nskipped elsewhere too: only for {away}\nFAILED  last\n1 passed, 2 failed, 3 skipped\n");
+    assert_eq!(text(&out.stdout), want, "{}", text(&out.stderr));
+    assert_eq!(out.status.code(), Some(1));
+    // It runs when what it needs is there, and a skipped one is not kept as passed.
+    let out = uni(&["a.uni", "--filter", "needs", "--changed"], &[]);
+    assert!(text(&out.stdout).ends_with("0 passed, 0 failed, 1 skipped, 0 unchanged\n"), "{}", text(&out.stdout));
+    assert_eq!(out.status.code(), Some(0));
+    let out = uni(&["a.uni", "--filter", "needs", "--changed"], &[("UNI_TEST_NO_SUCH_SERVICE", "1")]);
+    assert_eq!(text(&out.stdout), "looking\nFAILED  needs a service\n0 passed, 1 failed, 0 unchanged\n");
+    // A file for other systems is not built.
+    let out = uni(&[".", "--filter", "another"], &[]);
+    assert_eq!(text(&out.stdout), format!("b.{away}.uni\nskipped another file: only for {away}\n0 passed, 0 failed, 1 skipped (in 1 file)\n"), "{}", text(&out.stderr));
+
+    let out = uni(&["a.uni", "--format", "json", "--filter", "e"], &[]);
+    let lines: Vec<Json> = text(&out.stdout).lines().map(|l| json::parse(l).unwrap_or_else(|| panic!("not JSON: {}", l))).collect();
+    assert_eq!((lines[0].get("result").str(), lines[0].get("why").str()), (Some("skipped"), Some(format!("only for {away}").as_str())));
+    assert_eq!(lines.last().unwrap().get("skipped").int(), Some(3));
+    let xml = text(&uni(&["a.uni", "--format", "junit"], &[]).stdout);
+    assert!(xml.contains("skipped=\"3\"") && xml.contains("<skipped message=\"UNI_TEST_NO_SUCH_SERVICE isn't set\"/>"), "{}", xml);
+
+    // Outside a test there is nothing to skip.
+    std::fs::write(s.path("run.uni"), "@experimental import testing\n\nfn main() {\n    testing.skip(\"x\")\n}\n").unwrap();
+    let out = s.uni(&["run", "run.uni"], &[]);
+    assert_eq!(out.status.code(), Some(101));
+    assert!(text(&out.stderr).contains("`testing.skip` was called outside a test"), "{}", text(&out.stderr));
 }
 
 const MIXED: &str = r#"test "adds" {
@@ -1053,7 +1141,7 @@ fn coverage() {
     let s = Scratch::new("coverage", &[("lib.uni", lib), ("lib_test.uni", tests)]);
     let out = s.uni(&["test", "lib_test.uni", "--coverage", "--coverage-out", "cov.lcov"], &[]);
     if out.status.code() == Some(2) && text(&out.stderr).contains("--coverage` needs") {
-        eprintln!("skipped: {}", text(&out.stderr).trim());
+        skipped!("{}", text(&out.stderr).trim());
         return;
     }
     let stdout = text(&out.stdout);

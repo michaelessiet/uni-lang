@@ -2687,6 +2687,7 @@ impl<'a> Gen<'a> {
             }
             F::IoFlush => "uni_flush_stdout()".into(),
             F::OsExit => format!("uni_os_exit({})", a[0]),
+            F::TestingSkip => format!("uni_test_skip({})", a[0]),
         }
     }
 
@@ -4684,7 +4685,7 @@ impl<'a> Gen<'a> {
                 let rt = self.c_type(&f.ret);
                 let (skip, waits) = if self.p.skip_waits.contains(&t) { ("    uni_skip_waits = true;\n", "    uni_skip_waits = false;\n") } else { ("", "") };
                 s.push_str(&format!(
-                    "    {{\n{skip}    int64_t started = uni_clock_ns();\n    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            uni_test_line(false, {}, started); failed++;\n            uni_error_prefix(); uni_write_locked(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            uni_test_line(true, {}, started); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        uni_test_line(false, {}, started); failed++;\n    }}\n{waits}    }}\n",
+                    "    {{\n{skip}    int64_t started = uni_clock_ns();\n    uni_test_active = 1;\n    int left = setjmp(uni_test_jmp);\n    if (left == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            uni_test_line(false, {}, started); failed++;\n            uni_error_prefix(); uni_write_locked(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            uni_test_line(true, {}, started); passed++;\n        }}\n    }} else if (left == 2) {{\n        uni_test_active = 0;\n    }} else {{\n        uni_test_active = 0;\n        uni_test_line(false, {}, started); failed++;\n    }}\n{waits}    }}\n",
                     rt, f.c_name, name, name, name
                 ));
             }

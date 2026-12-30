@@ -85,6 +85,10 @@ The suites:
 
 One test by name: `cargo test --release --test examples -- regression_programs`.
 
+A test that can't check something here, for want of a tool or because only another system has it,
+says so with `skipped!("why")` (`tests/support/skipped.rs`) before it returns. `cargo test` shows it as
+`not checked here: ...` though the test passes, and CI lists it for each system on the run's page.
+
 The tests keep their own build cache in `compiler/target/uni-test-cache`. Some tests need
 `git`, OpenSSL (for TLS) and `lldb` or `gdb`; CI installs them (see
 [.github/workflows/ci.yml](.github/workflows/ci.yml)), which runs on Linux and macOS.

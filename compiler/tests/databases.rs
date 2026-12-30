@@ -2,6 +2,10 @@
 //! the environment names a server and otherwise says it was skipped. CI starts the servers in
 //! the Linux job (.github/workflows/ci.yml). The programs are in `compiler/tests/databases/`.
 
+#[path = "support/skipped.rs"]
+mod skipped;
+
+use skipped::skipped;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -47,11 +51,11 @@ fn env(name: &str) -> Option<String> {
 fn postgres() {
     match env("UNI_TEST_POSTGRES_URL") {
         Some(_) => check("postgres", &[]),
-        None => println!("skipped: set UNI_TEST_POSTGRES_URL to test `postgres` against a server"),
+        None => skipped!("set UNI_TEST_POSTGRES_URL to test `postgres` against a server"),
     }
     match env("UNI_TEST_POSTGRES_LOGINS") {
         Some(at) => check("postgres_logins", &[(at, "HOST:PORT")]),
-        None => println!("skipped: set UNI_TEST_POSTGRES_LOGINS to test signing in to PostgreSQL every way"),
+        None => skipped!("set UNI_TEST_POSTGRES_LOGINS to test signing in to PostgreSQL every way"),
     }
 }
 
@@ -61,7 +65,7 @@ fn postgres() {
 fn redis() {
     match env("UNI_TEST_REDIS_URL") {
         Some(_) => check("redis", &[]),
-        None => println!("skipped: set UNI_TEST_REDIS_URL to test `redis` against a server"),
+        None => skipped!("set UNI_TEST_REDIS_URL to test `redis` against a server"),
     }
 }
 
@@ -71,7 +75,7 @@ fn redis() {
 fn mongodb() {
     match env("UNI_TEST_MONGODB_URL") {
         Some(_) => check("mongodb", &[]),
-        None => println!("skipped: set UNI_TEST_MONGODB_URL to test `mongodb` against a server"),
+        None => skipped!("set UNI_TEST_MONGODB_URL to test `mongodb` against a server"),
     }
 }
 
@@ -83,6 +87,6 @@ fn mongodb() {
 fn mysql() {
     match env("UNI_TEST_MYSQL_URL") {
         Some(_) => check("mysql", &[]),
-        None => println!("skipped: set UNI_TEST_MYSQL_URL to test `mysql` against a server"),
+        None => skipped!("set UNI_TEST_MYSQL_URL to test `mysql` against a server"),
     }
 }

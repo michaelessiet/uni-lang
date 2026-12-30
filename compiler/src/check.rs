@@ -841,6 +841,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("fs", "rename") => (F::FsRename, vec![Ty::Str, Ty::Str], res(Ty::Void), true),
         ("os", "env") => (F::OsEnv, vec![Ty::Str], Ty::Option(Box::new(Ty::String)), false),
         ("os", "exit") => (F::OsExit, vec![I64], Ty::Never, false),
+        ("testing", "skip") => (F::TestingSkip, vec![Ty::Str], Ty::Never, false),
         ("os", "cwd") => (F::OsCwd, vec![], res(Ty::String), false),
         ("os", "home") => (F::OsHome, vec![], res(Ty::String), false),
         ("os", "caches") => (F::OsCaches, vec![], res(Ty::String), false),
@@ -986,6 +987,7 @@ fn std_names(m: &str) -> &'static str {
         "io" => "`read_line`, `read_all`, `write`, `ewrite` and `flush`",
         "fs" => "`read_text`, `read_bytes`, `write_text`, `write_bytes`, `append_text`, `exists`, `is_dir`, `list_dir`, `create_dir`, `remove` and `rename`",
         "os" => "`args`, `env`, `exit`, `cwd`, `home`, `caches`, `documents`, `peak_memory` and `TARGET`",
+        "testing" => "`skip`",
         _ => "",
     }
 }
@@ -7203,10 +7205,16 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether `name` is a module built into the compiler here, and not a variable, nor a module
+    /// this file imports whose last name is the same: `testing` after `import ui.testing`.
+    fn is_built_in_module(&self, name: &str) -> bool {
+        STD_MODULES.contains(&name) && self.lookup_local(name).is_none() && (self.modules.contains_key(name) || !self.imports.contains_key(name))
+    }
+
     fn module_of(&mut self, base: &ast::Expr) -> Option<String> {
         if let ast::ExprKind::Name(n) = &base.kind {
             let internal = n.name == "sys" && !self.c_prefix().starts_with(crate::modules::STD_PREFIX);
-            if STD_MODULES.contains(&n.name.as_str()) && !internal && self.lookup_local(&n.name).is_none() {
+            if !internal && self.is_built_in_module(&n.name) {
                 if !self.modules.contains_key(&n.name) {
                     self.err(
                         Diagnostic::new("E0504", format!("module `{}` is not imported", n.name), n.span, "used here")
@@ -14097,6 +14105,7 @@ fn std_module_members(m: &str) -> &'static [&'static str] {
         "time" => &["now_ms", "now_us", "sleep", "sleep_blocking"],
         "dev" => &["keep", "checkpoint"],
         "bench" => &["keep"],
+        "testing" => &["skip"],
         _ => &[],
     }
 }
@@ -14104,7 +14113,7 @@ fn std_module_members(m: &str) -> &'static [&'static str] {
 impl<'a> Checker<'a> {
     /// Whether `base` names a built-in module, without reporting a missing import.
     fn module_of_quiet(&self, base: &ast::Expr) -> bool {
-        matches!(&base.kind, ast::ExprKind::Name(n) if STD_MODULES.contains(&n.name.as_str()) && self.lookup_local(&n.name).is_none())
+        matches!(&base.kind, ast::ExprKind::Name(n) if self.is_built_in_module(&n.name))
     }
 
     /// `fn name(a: A, mut b: B): R`, and the parameters one by one.
@@ -14355,7 +14364,7 @@ impl<'a> Checker<'a> {
         let Some(ix) = self.index.clone() else { return };
         // `math.sqrt`: the modules built into the compiler are documented with the built-ins.
         if let ast::ExprKind::Name(n) = &base.kind {
-            if STD_MODULES.contains(&n.name.as_str()) && self.lookup_local(&n.name).is_none() {
+            if self.is_built_in_module(&n.name) {
                 self.index_builtin(format!("module {}", n.name), n.span);
                 self.index_builtin(format!("{}.{}", n.name, name.name), name.span);
             }
@@ -14400,7 +14409,7 @@ impl<'a> Checker<'a> {
             if self.lookup_local(&n.name).is_some() {
                 return;
             }
-            match (STD_MODULES.iter().position(|m| *m == n.name), self.globals.get(&n.name).copied()) {
+            match (STD_MODULES.iter().position(|m| *m == n.name).filter(|_| self.is_built_in_module(&n.name)), self.globals.get(&n.name).copied()) {
                 (Some(i), _) => (1, i),
                 (None, Some(Sym::Enum(e))) => (2, e),
                 (None, Some(Sym::Struct(sid))) => (3, sid),
@@ -14421,7 +14430,7 @@ impl<'a> Checker<'a> {
             items.sort_by_key(|(n, _)| n.to_string());
             members = items.into_iter().filter_map(|(n, v)| self.sym_member(n, v.0)).collect();
         } else if let ast::ExprKind::Name(n) = &base.kind {
-            if STD_MODULES.contains(&n.name.as_str()) && self.lookup_local(&n.name).is_none() {
+            if self.is_built_in_module(&n.name) {
                 members = std_module_members(&n.name)
                     .iter()
                     .map(|x| match crate::builtin_doc::get(&format!("{}.{}", n.name, x)) {

@@ -30,6 +30,10 @@
 //!   and a C++ compiler, and says so and passes where either is missing. `UNI_LAYOUT_CASES` sets
 //!   how many trees (default 3000). The inputs are kept in `compiler/target/layout-test`.
 
+#[path = "support/skipped.rs"]
+mod skipped;
+
+use skipped::skipped;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -457,7 +461,7 @@ fn relayout_matches_fresh_layout() {
 fn yoga_driver() -> Option<PathBuf> {
     let yoga = std::env::var_os("UNI_YOGA_DIR").map(PathBuf::from).unwrap_or_else(|| root().join("compiler/target/yoga-v3.2.1"));
     if !yoga.join("yoga/Yoga.h").is_file() {
-        eprintln!("skipped: no Yoga sources at {} (compiler/tests/layout/fetch_yoga.sh fetches them)", yoga.display());
+        skipped!("no Yoga sources at {} (compiler/tests/layout/fetch_yoga.sh fetches them)", yoga.display());
         return None;
     }
     let cxx = std::env::var("CXX").unwrap_or_else(|_| "c++".to_string());
@@ -481,7 +485,7 @@ fn yoga_driver() -> Option<PathBuf> {
         let out = match Command::new(&cxx).args(["-std=c++20", "-O2", "-w"]).arg("-I").arg(&yoga).args(&sources).arg("-o").arg(&tmp).output() {
             Ok(o) => o,
             Err(e) => {
-                eprintln!("skipped: no C++ compiler ({}): {}", cxx, e);
+                skipped!("no C++ compiler ({}): {}", cxx, e);
                 return None;
             }
         };
