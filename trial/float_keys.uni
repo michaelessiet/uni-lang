@@ -195,7 +195,7 @@ fn drive(seen: Mutex<Seen>, asks: Channel<String>, toggle: bool) {
     print("trusted {input.is_trusted()}")
     for round in 1..4 {
         if toggle {
-            const _ = input.press("cmd-shift-space")
+            const _ = input.press("cmd+shift+space")
         } else {
             ask(seen, asks, "open")
         }
@@ -222,7 +222,7 @@ fn drive(seen: Mutex<Seen>, asks: Channel<String>, toggle: bool) {
         time.sleep_blocking(600)
         types(seen, asks, "{round} box clicked")
         if toggle {
-            const _ = input.press("cmd-shift-space")
+            const _ = input.press("cmd+shift+space")
         } else {
             ask(seen, asks, "close")
         }

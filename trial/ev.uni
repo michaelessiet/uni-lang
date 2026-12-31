@@ -1,0 +1,20 @@
+// Posts one event as a person's mouse or keyboard would: ev click X Y | type TEXT | press KEYS
+@experimental import input
+import os
+import time
+
+fn main() {
+    const a = os.args()
+    const at = if a.len > 0 && (a[0] == "click" || a[0] == "type" || a[0] == "press") { 0 } else { 1 }
+    if a[at] == "click" {
+        const (x, y) = (f64.parse(a[at + 1]) ?? 0.0, f64.parse(a[at + 2]) ?? 0.0)
+        input.move_mouse(x, y)
+        time.sleep_blocking(120)
+        input.click(x, y)
+    } else if a[at] == "type" {
+        input.type_text(a[at + 1])
+    } else {
+        const _ = input.press(a[at + 1])
+    }
+    time.sleep_blocking(100)
+}

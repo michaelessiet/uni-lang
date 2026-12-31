@@ -7,33 +7,35 @@ permissions:
 jobs:
   keys:
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: cd compiler && cargo build --release 2>&1 | tail -1
-      - name: Glass on, and the probe allowed to post events
+      - name: Glass on
         run: |
           defaults write com.apple.universalaccess reduceMotion -bool false
           defaults write com.apple.universalaccess reduceTransparency -bool false
           compiler/target/release/uni build --release trial/float_keys.uni -o /tmp/float_keys
-          for db in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
-            for s in kTCCServiceAccessibility kTCCServicePostEvent kTCCServiceListenEvent; do
-              sudo sqlite3 "$db" "INSERT OR REPLACE INTO access VALUES('$s','/tmp/float_keys',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,NULL,NULL,'UNUSED',NULL);" || true
-            done
-          done
+          compiler/target/release/uni build --release trial/ev.uni -o /tmp/ev
           echo "front" > /tmp/front.txt
-      - name: Opened by the program
+      - name: Pilot, main and the branch
         run: |
-          open -e /tmp/front.txt; sleep 4
-          (sleep 9; screencapture -x /tmp/shot1.png) &
-          perl -e 'alarm 150; exec @ARGV' /tmp/float_keys || true
-      - name: Opened by its shortcut
+          for v in main:f776a09 pr54:f71636d; do
+            git clone -q https://github.com/michaelessiet/pilot /tmp/pilot-${v%%:*}
+            cd /tmp/pilot-${v%%:*}; git checkout -q ${v##*:}
+            sed -i '' "s/dev.uni.examples.pilot/dev.uni.examples.pilot${v%%:*}/" uni.toml
+            scripts/uni build --release --app . 2>&1 | grep -v warning | tail -3; ls -d *.app */*.app build/*.app 2>/dev/null || true
+          done
+      - name: The probe, by its shortcut
         run: |
-          open -e /tmp/front.txt; sleep 2
-          (sleep 9; screencapture -x /tmp/shot2.png) &
+          open -e /tmp/front.txt; sleep 3
           perl -e 'alarm 150; exec @ARGV' /tmp/float_keys toggle || true
-      - uses: actions/upload-artifact@v4
+      - name: Pilot's main
+        run: perl -e 'alarm 420; exec @ARGV' bash trial/pilot.sh "$(find /tmp/pilot-main -maxdepth 3 -name '*.app' | head -1)" main || true
+      - name: Pilot's branch
         if: always()
-        with:
-          name: shots
-          path: /tmp/shot*.png
+        run: perl -e 'alarm 420; exec @ARGV' bash trial/pilot.sh "$(find /tmp/pilot-pr54 -maxdepth 3 -name '*.app' | head -1)" pr54 || true
+      - name: Pictures, small
+        if: always()
+        run: |
+          for f in /tmp/shot-*.png; do sips -s format jpeg -s formatOptions 35 -Z 900 "$f" --out /tmp/s.jpg >/dev/null; echo "PIC $(basename $f) $(base64 -i /tmp/s.jpg | tr -d '\n')"; done
