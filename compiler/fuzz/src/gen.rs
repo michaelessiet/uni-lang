@@ -4573,10 +4573,8 @@ impl Gen {
             if self.rng.pct(40) {
                 self.out.push_str("@timeout(60)\n");
             }
-            // Such a test may not start a thread, whichever function does it.
-            if !self.out.contains("spawn(") && self.rng.pct(40) {
-                self.out.push_str("@skip_waits\n");
-            }
+            let skip_waits = self.rng.pct(40);
+            let attributes_end = self.out.len();
             let _ = writeln!(self.out, "test \"generated test {}\" {{", k);
             self.ind = 1;
             self.line("var t = Trace { h: 1469598103934665603, n: 0 }");
@@ -4604,6 +4602,10 @@ impl Gen {
             self.line("assert t.n >= 0");
             self.ind = 0;
             self.out.push_str("}\n");
+            // Such a test may not start a thread, whichever function does it or the test itself.
+            if skip_waits && !self.out.contains("spawn(") {
+                self.out.insert_str(attributes_end, "@skip_waits\n");
+            }
         }
     }
 
