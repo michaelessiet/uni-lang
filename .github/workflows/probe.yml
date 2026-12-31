@@ -1,0 +1,32 @@
+name: Probe
+on:
+  push:
+    branches: [claude/ax-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cd compiler && cargo build --release
+      - name: Loop
+        run: |
+          defaults write com.apple.universalaccess reduceMotion -bool false
+          defaults write com.apple.universalaccess reduceTransparency -bool false
+          compiler/target/release/uni build compiler/tests/objc/accessibility.uni -o /tmp/ax
+          run() {
+            bad=0; n=0; end=$(( $(date +%s) + $2 ))
+            while [ $(date +%s) -lt $end ]; do
+              n=$((n+1))
+              if ! UNI_BACKTRACE=1 /tmp/ax > /tmp/out.txt 2> /tmp/err.txt || ! diff -q /tmp/out.txt compiler/tests/objc/accessibility.out > /dev/null; then
+                bad=$((bad+1)); echo "=== $1: run $n failed"; tail -3 /tmp/out.txt; [ $bad -le 6 ] && head -70 /tmp/err.txt
+              fi
+            done
+            echo "### $1: $bad of $n failed"
+          }
+          run idle 200
+          for i in 1 2 3 4; do yes > /dev/null & done
+          run loaded 300
