@@ -1,0 +1,70 @@
+name: Probe
+on:
+  push:
+    branches: [claude/ax-probe-2]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          sw_vers; xcrun --show-sdk-version
+          git worktree add /tmp/before 5b4613a5d265820f1d1e218db50b7d88c97263c9
+          git show 5b0b327d:compiler/tests/ax_stress.uni > /tmp/before/compiler/tests/ax_stress.uni
+          (cd compiler && cargo build --release) & (cd /tmp/before/compiler && cargo build --release) & wait
+          mkdir out
+          compiler/target/release/uni build compiler/tests/ax_stress.uni -o out/after
+          (cd /tmp/before && compiler/target/release/uni build compiler/tests/ax_stress.uni -o $GITHUB_WORKSPACE/out/before)
+          for n in before after; do echo "### $n: $(nm -m out/$n | grep -c 'OBJC_CLASS_$_NSGlassEffectView' || true)"; done
+      - uses: actions/upload-artifact@v4
+        with: { name: built, path: out }
+      - name: Loop
+        run: |
+          defaults write com.apple.universalaccess reduceMotion -bool false
+          defaults write com.apple.universalaccess reduceTransparency -bool false
+          for n in before before after after after after after after after after; do i=$n
+            UNI_BACKTRACE=1 perl -e 'alarm 40; exec @ARGV' out/$n > /tmp/out.txt 2> /tmp/err.txt && code=0 || code=$?
+            echo "### run $i: exit $code, off main: $(sed "/SYSTEM/,\$d" /tmp/err.txt | grep -c PROBE || true), system wide: $(sed "1,/SYSTEM/d" /tmp/err.txt | grep -c PROBE || true)"; tail -3 /tmp/out.txt
+            grep -v PROBE /tmp/err.txt | head -60 || true
+          done
+  open:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: built, path: out }
+      - run: |
+          sw_vers; chmod +x out/*
+          for n in before after; do
+            perl -e 'alarm 40; exec @ARGV' out/$n > /tmp/out.txt 2> /tmp/err.txt && code=0 || code=$?
+            echo "### open $n: exit $code"; tail -3 /tmp/out.txt; grep -v PROBE /tmp/err.txt | head -8 || true
+          done
+          true
+  older:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          defaults write com.apple.universalaccess reduceMotion -bool false
+          defaults write com.apple.universalaccess reduceTransparency -bool false
+      - run: cd compiler && UNI_OBJC_TESTS=1 cargo test --release --test objc 2>&1 | tail -80
+        shell: bash -o pipefail -e {0}
+      - name: Loop
+        if: always()
+        run: |
+          compiler/target/release/uni build compiler/tests/ax_stress.uni -o /tmp/ax
+          for i in 1 2 3 4 5 6; do
+            UNI_BACKTRACE=1 perl -e 'alarm 40; exec @ARGV' /tmp/ax > /tmp/out.txt 2> /tmp/err.txt && code=0 || code=$?
+            echo "### run $i: exit $code, off main: $(sed "/SYSTEM/,\$d" /tmp/err.txt | grep -c PROBE || true), system wide: $(sed "1,/SYSTEM/d" /tmp/err.txt | grep -c PROBE || true)"; tail -3 /tmp/out.txt
+            grep -v PROBE /tmp/err.txt | head -60 || true
+          done

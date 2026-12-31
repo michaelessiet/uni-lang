@@ -320,6 +320,11 @@ fn idle_pane(h: shared mut Host): HostWin {
 /// is open (one opened from a call further out, which holds the window in place): a call
 /// for the window in place goes on then, and one for another does nothing.
 fn enter(h: shared mut Host, id: i64): bool {
+    unsafe {
+        if __objc<i32>(c"rt:pthread_main_np") == 0 {
+            eprint("PROBE: a callback off the main thread")
+        }
+    }
     if !h.stepping && h.menus_open.load() == 0 {
         use_pane(h, id)
     }

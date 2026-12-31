@@ -1,0 +1,100 @@
+// Presses and reads its own window through the Accessibility API as fast as it can.
+@experimental import ui
+@experimental import apple
+@experimental import accessibility
+@experimental import signal
+import time
+
+struct Panel implements ui.Component {
+    presses: i64 = 0
+    done: bool = false
+
+    fn view(self): ui.View<Panel> {
+        return Window("AX Stress", width: 360, height: 300) {
+            Column(padding: 16, gap: 8) {
+                Text("Pressed {self.presses}")
+                Button("Press me", on_click: (mut me) => {
+                    me.presses += 1
+                })
+                Spinner()
+                for i in 0..20 {
+                    Text("Row {i} of {self.presses}")
+                }
+                Effect(key: 1, run: () => drive(), then: (mut me, ok: bool) => {
+                    me.done = true
+                })
+                if self.done {
+                    Effect(key: 2, run: () => close(), then: (mut me, ok: bool) => {})
+                }
+            }
+        }
+    }
+}
+
+async fn drive(): bool {
+    await time.sleep(300)
+    const pid = signal.pid()
+    const result = await spawn(() => look(pid))
+    if const e = result.err() {
+        print("failed: {e.message}")
+    }
+    return true
+}
+
+@blocking
+fn look(pid: i64): Result<void> {
+    const app = accessibility.application(pid)
+    app.set_timeout_ms(3000)
+    var window: accessibility.Element? = None
+    for w in app.elements("AXWindows")? {
+        if w.title()? == "AX Stress" {
+            window = Some(w.copy())
+        }
+    }
+    const win = window ?? return error("no window")
+    var n = 0
+    const start = time.now_ms()
+    while time.now_ms() - start < 12000 {
+        for e in win.snapshot(max_depth: 10)?.all() {
+            if e.role == "AXButton" && e.title == "Press me" {
+                e.element.press()?
+                n += 1
+            }
+        }
+    }
+    print("rounds: {n}")
+    eprint("SYSTEM WIDE")
+    _ = app.set("AXFrontmost", accessibility.Value.Flag(true))
+    time.sleep_blocking(500)
+    var mine = 0
+    for i in 0..200 {
+        match accessibility.focused_element() {
+            Ok(e) => {
+                if e.pid()? == pid {
+                    mine += 1
+                }
+            }
+            Err(e) => {}
+        }
+        match accessibility.element_at(300, 300) {
+            Ok(e) => _ = e.role(),
+            Err(e) => {}
+        }
+    }
+    print("focused was mine: {mine}")
+    return
+}
+
+async fn close(): bool {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        __objc<void>(c"send:performClose:", __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64), null)
+    }
+    return true
+}
+
+fn main() {
+    ui.run(Panel {})
+    print("closed")
+}
