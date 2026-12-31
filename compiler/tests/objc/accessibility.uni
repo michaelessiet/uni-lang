@@ -27,6 +27,8 @@ struct Panel implements ui.Component {
                 TextField(self.name, label: "Name", on_change: (mut me, t) => {
                     me.name = t
                 })
+                // Keeps the window drawing while it is read.
+                Spinner()
                 Effect(key: 1, run: () => drive(), then: (mut me, ok: bool) => me.finish(ok))
                 if self.done {
                     Effect(key: 2, run: () => close(), then: (mut me, ok: bool) => {})
@@ -125,6 +127,14 @@ fn look(pid: i64): Result<void> {
     const at = (b.frame()? ?? return error("the button has no frame")).center()
     // What is at the button's middle is the button.
     print("element at its middle: {accessibility.element_at(at.0, at.1)?.is_same(b)}")
+    // The main thread answers all of these, between the frames it draws.
+    const start = time.now_ms()
+    while time.now_ms() - start < 1000 {
+        _ = win.snapshot(max_depth: 10)?
+        _ = accessibility.element_at(at.0, at.1)?
+        _ = accessibility.focused_element()
+    }
+    print("read while it drew: true")
     return
 }
 
@@ -140,6 +150,7 @@ fn print_expected() {
     print("pressed: true")
     print("field: Ada")
     print("element at its middle: true")
+    print("read while it drew: true")
 }
 
 fn inside(f: accessibility.Frame?, outer: accessibility.Frame?): bool {

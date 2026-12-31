@@ -161,9 +161,9 @@ enum Question {
 @blocking
 fn ask(question: Question, e: Element, a: *void = null, b: *void = null, x: f64 = 0, y: f64 = 0): (i64, *void) {
     unsafe {
-        if __objc<i32>(c"rt:pthread_main_np") == 0 && is_own(e.at.ptr) {
-            const pool = apple.push_pool()
-            defer apple.pop_pool(pool)
+        const pool = apple.push_pool()
+        defer apple.pop_pool(pool)
+        if __objc<i32>(c"rt:pthread_main_np") == 0 && asks_itself(question, e.at.ptr, x, y) {
             const lock = __objc<*void>(c"send:initWithCondition:", __objc<*void>(c"send:alloc", __objc<*void>(c"class:NSConditionLock@Foundation")), 0 as i64)
             const asked = UniAccessQuestion.new(question: question, element: kept(e.at.ptr), a: kept(a), b: kept(b), x: x, y: y, lock: Ref { ptr: lock }, value: Ref { ptr: null })
             asked.as_NSObject().performSelectorOnMainThread_withObject_waitUntilDone(apple.selector("uniAsk:"), None, false)
@@ -178,13 +178,50 @@ fn ask(question: Question, e: Element, a: *void = null, b: *void = null, x: f64 
     }
 }
 
-/// Whether the element belongs to this program.
-unsafe fn is_own(element: *void): bool {
+/// Whether this program is the one that answers: the element is its own, or it asks the system
+/// for what has the keyboard, or is at a point, while that is a window of its own.
+unsafe fn asks_itself(question: Question, element: *void, x: f64, y: f64): bool {
+    const me = __objc<i32>(c"rt:getpid")
     const out = alloc<i32>(1)
     defer free(out)
     out[0] = 0
-    const err = __objc<i32>(c"rt:AXUIElementGetPid@ApplicationServices", element, out)
-    return err == 0 && out[0] == __objc<i32>(c"rt:getpid")
+    if __objc<i32>(c"rt:AXUIElementGetPid@ApplicationServices", element, out) == 0 && out[0] != 0 {
+        return out[0] == me
+    }
+    if question == Question.At {
+        return has_window_at(me, x, y)
+    }
+    const front = __objc<*void>(c"send:frontmostApplication", __objc<*void>(c"send:sharedWorkspace", __objc<*void>(c"class:NSWorkspace@AppKit")))
+    return front != null && __objc<i32>(c"send:processIdentifier", front) == me
+}
+
+/// Whether the program `pid` has a window at a point of the screen, in front or not.
+unsafe fn has_window_at(pid: i32, x: f64, y: f64): bool {
+    // `kCGWindowListOptionOnScreenOnly`. Whose a window is, and where, needs no permission.
+    const list = __objc<*void>(c"rt:CGWindowListCopyWindowInfo@CoreGraphics", 1 as u32, 0 as u32)
+    if list == null {
+        return false
+    }
+    defer __objc<void>(c"rt:CFRelease@CoreFoundation", list)
+    const n = __objc<i64>(c"rt:CFArrayGetCount@CoreFoundation", list)
+    const at = alloc<apple.CGRect>(1)
+    defer free(at)
+    for i in 0..n {
+        const w = __objc<*void>(c"rt:CFArrayGetValueAtIndex@CoreFoundation", list, i)
+        const owner = __objc<*void>(c"send:objectForKey:", w, apple.ns_string("kCGWindowOwnerPID").raw())
+        if owner == null || __objc<i32>(c"send:intValue", owner) != pid {
+            continue
+        }
+        const bounds = __objc<*void>(c"send:objectForKey:", w, apple.ns_string("kCGWindowBounds").raw())
+        at[0] = apple.rect(0, 0, 0, 0)
+        if bounds != null && __objc<bool>(c"rt:CGRectMakeWithDictionaryRepresentation@CoreGraphics", bounds, at) {
+            const f = at[0]
+            if x >= f.origin.x && x < f.origin.x + f.size.width && y >= f.origin.y && y < f.origin.y + f.size.height {
+                return true
+            }
+        }
+    }
+    return false
 }
 
 /// `ask` on this thread.
