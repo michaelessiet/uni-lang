@@ -1,0 +1,240 @@
+// A floating glass window of a program that is not the active one, opened and closed again, with
+// and without its menu used in between: which of the letters typed for the system's front
+// program reach its box.
+@experimental import ui
+@experimental import apple
+@experimental import input
+import os
+import process
+import time
+
+struct Seen {
+    text: String = ""
+    said: String = ""
+    boxed: (f64, f64) = (0.0, 0.0)
+    menu: (f64, f64) = (0.0, 0.0)
+    item: (f64, f64) = (0.0, 0.0)
+    n: i64 = 0
+}
+
+struct Probe implements ui.Component {
+    seen: Mutex<Seen>
+    asks: Channel<String>
+    text: String = ""
+    level: String = "Low"
+    open: bool = false
+    raise: bool = false
+    back: bool = false
+
+    fn view(self): ui.View<Probe> {
+        const asks = self.asks
+        return App(stays_open: true) {
+            Window("Host", key: "host", width: 320, height: 120, shown: false, global_keys: [Key("cmd-shift-space", (mut me) => me.show(!me.open))]) {
+                Column() {
+                    Stream(key: "asks", run: (out) => pump(asks, out), each: (mut me, a: String) => me.asked(a))
+                }
+            }
+            if self.open {
+                Window("Float", key: "float", width: 400, height: 300, floating: true, title_bar: Bare, glass: 0.45, focused: self.raise, on_active: (mut me, on) => me.active(on)) {
+                    Column(padding: 40, gap: 60, height: 300) {
+                        TextArea(self.text, on_change: (mut me, t) => me.typed(t), label: "Box", rows: 2, autofocus: true, focused: self.back, on_blur: (mut me) => me.back = false)
+                        MenuButton(self.level, name: "Level") {
+                            for l in ["Off", "Low", "High"] {
+                                const picked = l.copy()
+                                MenuItem(l, on_click: (mut me) => me.pick(picked))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn show(mut self, on: bool) {
+        self.open = on
+        self.raise = on
+    }
+
+    fn active(mut self, on: bool) {
+        self.raise = false
+        const _ = on
+    }
+
+    fn typed(mut self, own t: String) {
+        self.back = false
+        self.seen.lock().text = t.copy()
+        self.text = t
+    }
+
+    fn pick(mut self, l: str) {
+        self.level = l.copy()
+        self.back = true
+    }
+
+    fn asked(mut self, a: str) {
+        if a == "open" {
+            self.show(true)
+        } else if a == "close" {
+            self.show(false)
+        } else if a == "empty" {
+            self.text = ""
+            self.seen.lock().text = ""
+        } else if a == "stop" {
+            os.exit(0)
+        }
+        const said = state()
+        const boxed = middle("Box")
+        const menu = middle("Level")
+        const words = "{said}, level {self.level}"
+        self.seen.lock().said = words.copy()
+        self.seen.lock().boxed = boxed
+        self.seen.lock().menu = menu
+        const n = self.seen.lock().n
+        self.seen.lock().n = n + 1
+    }
+}
+
+async fn pump(asks: Channel<String>, out: ui.Outlet<String>) {
+    while true {
+        const a = await asks.receive() ?? return
+        out.send(a)
+    }
+}
+
+fn window(title: str): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        const n = __objc<u64>(c"send:count", ws)
+        var i: u64 = 0
+        while i < n {
+            const w = __objc<*void>(c"send:objectAtIndex:", ws, i)
+            const t = __objc<*void>(c"send:title", w)
+            if t != null && apple.text(apple.NSString.from_raw(t)) == title && __objc<bool>(c"send:isVisible", w) {
+                return w
+            }
+            i += 1
+        }
+        return null
+    }
+}
+
+fn state(): String {
+    unsafe {
+        const w = window("Float")
+        if w == null {
+            return "no window"
+        }
+        const app = apple.NSApplication.sharedApplication()
+        return "key {__objc<bool>(c"send:isKeyWindow", w)}, app active {__objc<bool>(c"send:isActive", app.raw())}"
+    }
+}
+
+/// The middle of the element labelled `name`, from the top left of the main display.
+fn middle(name: str): (f64, f64) {
+    unsafe {
+        const w = window("Float")
+        if w == null {
+            return (0.0, 0.0)
+        }
+        const view = __objc<*void>(c"send:firstResponder", w)
+        const kids = __objc<*void>(c"send:accessibilityChildren", view)
+        const n = __objc<u64>(c"send:count", kids)
+        var i: u64 = 0
+        while i < n {
+            const e = __objc<*void>(c"send:objectAtIndex:", kids, i)
+            const label = __objc<*void>(c"send:accessibilityLabel", e)
+            if label != null && apple.text(apple.NSString.from_raw(label)) == name {
+                const f = __objc<apple.CGRect>(c"send:accessibilityFrame", e)
+                const screens = __objc<*void>(c"send:screens", __objc<*void>(c"class:NSScreen"))
+                const main = __objc<apple.CGRect>(c"send:frame", __objc<*void>(c"send:objectAtIndex:", screens, 0 as u64))
+                return (f.origin.x + f.size.width / 2, main.size.height - (f.origin.y + f.size.height / 2))
+            }
+            i += 1
+        }
+        return (0.0, 0.0)
+    }
+}
+
+/// Asks the window's thread for something and waits until it was done.
+@blocking
+fn ask(seen: Mutex<Seen>, asks: Channel<String>, a: str) {
+    const before = seen.lock().n
+    asks.send(a.copy())
+    for _ in 0..40 {
+        time.sleep_blocking(50)
+        if seen.lock().n > before {
+            return
+        }
+    }
+    print("  ({a}: no answer)")
+}
+
+@blocking
+fn front(): String {
+    const out = process.command("sh", ["-c".copy(), "lsappinfo info -only name $(lsappinfo front)".copy()]).output_blocking().ok()
+    return if const o = out { (String.from_utf8(o.stdout.copy()).ok() ?? String.new()).trim().copy() } else { "?".copy() }
+}
+
+/// Empties the box by the program itself, types a letter for the front program, and says whether
+/// it came.
+@blocking
+fn types(seen: Mutex<Seen>, asks: Channel<String>, when: str) {
+    ask(seen, asks, "empty")
+    input.type_text("x")
+    time.sleep_blocking(500)
+    ask(seen, asks, "state")
+    const text = seen.lock().text.copy()
+    const said = seen.lock().said.copy()
+    print("{when}: box \"{text}\", {said}, front {front()}")
+}
+
+@blocking
+fn drive(seen: Mutex<Seen>, asks: Channel<String>, toggle: bool) {
+    time.sleep_blocking(1500)
+    print("trusted {input.is_trusted()}")
+    for round in 1..4 {
+        if toggle {
+            const _ = input.press("cmd-shift-space")
+        } else {
+            ask(seen, asks, "open")
+        }
+        time.sleep_blocking(1200)
+        ask(seen, asks, "state")
+        types(seen, asks, "{round} opened")
+        const at = seen.lock().menu
+        // The menu, and Esc.
+        input.click(at.0, at.1)
+        time.sleep_blocking(800)
+        const _ = input.press("escape")
+        time.sleep_blocking(1000)
+        types(seen, asks, "{round} menu, Esc")
+        // The menu, and an item by the arrow keys.
+        input.click(at.0, at.1)
+        time.sleep_blocking(800)
+        const _ = input.press("down")
+        time.sleep_blocking(150)
+        const _ = input.press("enter")
+        time.sleep_blocking(1000)
+        types(seen, asks, "{round} menu, picked")
+        const b = seen.lock().boxed
+        input.click(b.0, b.1)
+        time.sleep_blocking(600)
+        types(seen, asks, "{round} box clicked")
+        if toggle {
+            const _ = input.press("cmd-shift-space")
+        } else {
+            ask(seen, asks, "close")
+        }
+        time.sleep_blocking(1000)
+    }
+    asks.send("stop")
+}
+
+fn main() {
+    const seen = Mutex.new(Seen {})
+    const asks = Channel<String>.new()
+    const toggle = os.args().len > 1
+    spawn(() => drive(seen, asks, toggle)).detach()
+    ui.run(Probe { seen: seen, asks: asks })
+}

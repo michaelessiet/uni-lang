@@ -1,0 +1,39 @@
+name: Trial, a floating window's keys
+on:
+  push:
+    branches: [claude/trial-float-keys]
+permissions:
+  contents: read
+jobs:
+  keys:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cd compiler && cargo build --release 2>&1 | tail -1
+      - name: Glass on, and the probe allowed to post events
+        run: |
+          defaults write com.apple.universalaccess reduceMotion -bool false
+          defaults write com.apple.universalaccess reduceTransparency -bool false
+          compiler/target/release/uni build --release trial/float_keys.uni -o /tmp/float_keys
+          for db in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
+            for s in kTCCServiceAccessibility kTCCServicePostEvent kTCCServiceListenEvent; do
+              sudo sqlite3 "$db" "INSERT OR REPLACE INTO access VALUES('$s','/tmp/float_keys',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,NULL,NULL,'UNUSED',NULL);" || true
+            done
+          done
+          echo "front" > /tmp/front.txt
+      - name: Opened by the program
+        run: |
+          open -e /tmp/front.txt; sleep 4
+          (sleep 9; screencapture -x /tmp/shot1.png) &
+          perl -e 'alarm 150; exec @ARGV' /tmp/float_keys || true
+      - name: Opened by its shortcut
+        run: |
+          open -e /tmp/front.txt; sleep 2
+          (sleep 9; screencapture -x /tmp/shot2.png) &
+          perl -e 'alarm 150; exec @ARGV' /tmp/float_keys toggle || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: /tmp/shot*.png
