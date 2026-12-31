@@ -22,15 +22,17 @@ jobs:
           mkdir out
           compiler/target/release/uni build compiler/tests/ax_stress.uni -o out/after
           (cd /tmp/before && compiler/target/release/uni build compiler/tests/ax_stress.uni -o $GITHUB_WORKSPACE/out/before)
-          for n in before after; do echo "### $n: $(nm -m out/$n | grep -c 'OBJC_CLASS_$_NSGlassEffectView')"; done
+          for n in before after; do echo "### $n: $(nm -m out/$n | grep -c 'OBJC_CLASS_$_NSGlassEffectView' || true)"; done
       - uses: actions/upload-artifact@v4
         with: { name: built, path: out }
       - name: Loop
         run: |
-          for i in 1 2 3 4 5 6 7 8; do
-            UNI_BACKTRACE=1 perl -e 'alarm 40; exec @ARGV' out/after > /tmp/out.txt 2> /tmp/err.txt; code=$?
-            echo "### run $i: exit $code, off main: $(grep -c 'PROBE' /tmp/err.txt)"; tail -3 /tmp/out.txt
-            grep -v PROBE /tmp/err.txt | head -60
+          defaults write com.apple.universalaccess reduceMotion -bool false
+          defaults write com.apple.universalaccess reduceTransparency -bool false
+          for n in before after before after before after before after; do i=$n
+            UNI_BACKTRACE=1 perl -e 'alarm 40; exec @ARGV' out/$n > /tmp/out.txt 2> /tmp/err.txt && code=0 || code=$?
+            echo "### run $i: exit $code, off main: $(grep -c PROBE /tmp/err.txt || true)"; tail -3 /tmp/out.txt
+            grep -v PROBE /tmp/err.txt | head -60 || true
           done
   open:
     needs: build
@@ -42,8 +44,8 @@ jobs:
       - run: |
           sw_vers; chmod +x out/*
           for n in before after; do
-            perl -e 'alarm 40; exec @ARGV' out/$n > /tmp/out.txt 2> /tmp/err.txt; code=$?
-            echo "### open $n: exit $code"; tail -3 /tmp/out.txt; grep -v PROBE /tmp/err.txt | head -8
+            perl -e 'alarm 40; exec @ARGV' out/$n > /tmp/out.txt 2> /tmp/err.txt && code=0 || code=$?
+            echo "### open $n: exit $code"; tail -3 /tmp/out.txt; grep -v PROBE /tmp/err.txt | head -8 || true
           done
           true
   older:
@@ -62,7 +64,7 @@ jobs:
         run: |
           compiler/target/release/uni build compiler/tests/ax_stress.uni -o /tmp/ax
           for i in 1 2 3 4 5 6; do
-            UNI_BACKTRACE=1 perl -e 'alarm 40; exec @ARGV' /tmp/ax > /tmp/out.txt 2> /tmp/err.txt; code=$?
-            echo "### run $i: exit $code, off main: $(grep -c 'PROBE' /tmp/err.txt)"; tail -3 /tmp/out.txt
-            grep -v PROBE /tmp/err.txt | head -60
+            UNI_BACKTRACE=1 perl -e 'alarm 40; exec @ARGV' /tmp/ax > /tmp/out.txt 2> /tmp/err.txt && code=0 || code=$?
+            echo "### run $i: exit $code, off main: $(grep -c PROBE /tmp/err.txt || true)"; tail -3 /tmp/out.txt
+            grep -v PROBE /tmp/err.txt | head -60 || true
           done
