@@ -30,25 +30,21 @@ pick() {
 ASK='role is "AXButton" and (description is "Ask" or description is "Auto" or name is "Ask" or name is "Auto" or description is "Plan first" or name is "Plan first")'
 LEVEL='role is "AXButton" and (description begins with "How much" or name begins with "How much")'
 PLUS='role is "AXButton" and (description begins with "Attach" or name begins with "Attach")'
-SHOOT=1
-menu "Hide Floating Chat"
-for where in Pilot Finder TextEdit; do
-  [ $where = Pilot ] || { open -a $where; sleep 1.5; }
-  for r in 1 2; do
-    W="$where in front, round $r"
-    menu "Floating Chat"; types "$W, opened"
-    for b in "$ASK" "$LEVEL"; do
-      [ "$b" = "$LEVEL" ] && [ $NAME = main ] && b=$PLUS
-      n=$(echo "$b" | sed 's/.*with "\([A-Za-z]*\).*/\1/;s/role is.*/Ask/')
-      pick "$b" esc; pick "$b" esc; types "$W, $n menu and Esc twice"
-      $EV click $(at 'role is "AXTextArea"'); sleep 0.6; types "$W, box clicked"
-      [ "$b" = "$PLUS" ] || { pick "$b" pick; types "$W, $n menu, picked"; pick "$b" pick; types "$W, $n menu, picked again"; $EV click $(at 'role is "AXTextArea"'); sleep 0.6; types "$W, box clicked"; }
-    done
-    C=$(at 'role is "AXButton" and (description begins with "Close" or name begins with "Close" or description begins with "Hide" or name begins with "Hide")')
-    if [ $r = 1 ] && [ -n "$C" ]; then $EV click $C; sleep 1; else menu "Hide Floating Chat"; fi
-    [ "$(se 'get exists window "Floating Chat"')" = true ] && { echo "(still open)"; menu "Hide Floating Chat"; }
-  done
-done
+
+agents() { osascript -e 'tell application "System Events" to get name of every process whose name is "CoreServicesUIAgent" or name is "SecurityAgent"' ; osascript -e 'tell application "System Events" to tell process "CoreServicesUIAgent" to get value of static texts of window 1' 2>&1 | cut -c1-200; }
+types "1 opened"
+echo "prompts before: $(agents)"
+open /tmp/Codex.app 2>/dev/null; (codex --version > /tmp/codex.out 2>&1 &) ; sleep 6
+echo "prompts now: $(agents)"; screencapture -x /tmp/shot-$NAME-prompt.png
+types "2 with the prompt up"
+$EV click $(at 'role is "AXTextArea"'); sleep 0.6; types "3 with the prompt up, box clicked"
+menu "Hide Floating Chat"; menu "Floating Chat"; types "4 with the prompt up, opened again"
+$EV click $(at 'role is "AXTextArea"'); sleep 0.6; types "5 with the prompt up, box clicked"
+pick "$ASK" pick; types "6 with the prompt up, picked"
+menu "Open Chat"; sleep 1; $EV click $(at 'role is "AXTextArea"'); sleep 0.6; $EV click $(at 'role is "AXTextArea"'); sleep 0.6; types "7 with the prompt up, chat window opened, box clicked twice"
+osascript -e 'tell application "System Events" to tell process "CoreServicesUIAgent" to click button "Cancel" of window 1' 2>&1 | cut -c1-120; sleep 2
+types "8 prompt gone"
+$EV click $(at 'role is "AXTextArea"'); sleep 0.6; types "9 prompt gone, box clicked"
 screencapture -x /tmp/shot-$NAME-2.png
 tail -5 /tmp/$NAME.log | cut -c1-200
 kill $P; sleep 1

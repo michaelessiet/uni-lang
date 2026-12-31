@@ -26,6 +26,10 @@ jobs:
             sed -i '' "s/dev.uni.examples.pilot/dev.uni.examples.pilot${v%%:*}/" uni.toml
             scripts/uni build --release --app . 2>&1 | grep -v warning | tail -3; ls -d *.app */*.app build/*.app 2>/dev/null || true
           done
+      - name: codex, as Homebrew installs it, and Gatekeeper
+        run: |
+          spctl --status || true; sudo spctl --global-enable || true; spctl --status || true
+          brew install --cask codex 2>&1 | tail -3; which codex; C=$(readlink -f "$(which codex)"); ls -la@ "$C" | head; xattr "$C"
       - name: Pilot's main
         run: perl -e 'alarm 700; exec @ARGV' bash trial/pilot.sh "$(find /tmp/pilot-main -maxdepth 3 -name '*.app' | head -1)" main || true
       - name: Pilot's branch
