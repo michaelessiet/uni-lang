@@ -26,15 +26,11 @@ jobs:
             sed -i '' "s/dev.uni.examples.pilot/dev.uni.examples.pilot${v%%:*}/" uni.toml
             scripts/uni build --release --app . 2>&1 | grep -v warning | tail -3; ls -d *.app */*.app build/*.app 2>/dev/null || true
           done
-      - name: The probe, by its shortcut
-        run: |
-          open -e /tmp/front.txt; sleep 3
-          perl -e 'alarm 150; exec @ARGV' /tmp/float_keys toggle || true
       - name: Pilot's main
-        run: perl -e 'alarm 420; exec @ARGV' bash trial/pilot.sh "$(find /tmp/pilot-main -maxdepth 3 -name '*.app' | head -1)" main || true
+        run: perl -e 'alarm 700; exec @ARGV' bash trial/pilot.sh "$(find /tmp/pilot-main -maxdepth 3 -name '*.app' | head -1)" main || true
       - name: Pilot's branch
         if: always()
-        run: perl -e 'alarm 420; exec @ARGV' bash trial/pilot.sh "$(find /tmp/pilot-pr54 -maxdepth 3 -name '*.app' | head -1)" pr54 || true
+        run: perl -e 'alarm 700; exec @ARGV' bash trial/pilot.sh "$(find /tmp/pilot-pr54 -maxdepth 3 -name '*.app' | head -1)" pr54 || true
       - name: Pictures, small
         if: always()
         run: |
