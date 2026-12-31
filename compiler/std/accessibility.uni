@@ -26,9 +26,9 @@
 //! Privacy & Security, Accessibility; until then every call fails with an error that says so,
 //! and `is_trusted()` is false. Each call asks the other app and waits for its answer, up to
 //! the element's time limit (`set_timeout_ms`, the system's 6 s unless set), so every function
-//! that reads or acts is `@blocking`: async code runs them in `spawn`. An app that is busy, or
-//! answers from the same thread that asks, as a program asking about its own windows from the
-//! main thread does, is not answered until the limit.
+//! that reads or acts is `@blocking`: async code runs them in `spawn`. An app that is busy is not
+//! answered until the limit. A program asking about its own windows is answered by its own main
+//! thread, which must be free: one that waits for the asking thread is not answered either.
 //!
 //! On other systems the module compiles, `available()` is false, and the functions that ask
 //! the system trap.
@@ -140,6 +140,115 @@ fn borrowed(ptr: *void): Element {
     }
 }
 
+/// What `ask` asks of an element.
+enum Question {
+    Attribute
+    Attributes
+    AttributeNames
+    ActionNames
+    IsSettable
+    Perform
+    Set
+    At
+}
+
+/// Asks the app of `e`, and gives the framework's error code (0 for none) with the answer, a
+/// new reference that the caller releases, or null. `a` is the name, or the names, and `b` the
+/// value to set. An attribute that cannot be set answers `IsSettable` with an error.
+///
+/// A program asking about its own windows is answered on the thread that asks, by AppKit and
+/// the window's elements, which belong to the main thread: so it asks there.
+@blocking
+fn ask(question: Question, e: Element, a: *void = null, b: *void = null, x: f64 = 0, y: f64 = 0): (i64, *void) {
+    unsafe {
+        if __objc<i32>(c"rt:pthread_main_np") == 0 && is_own(e.at.ptr) {
+            const pool = apple.push_pool()
+            defer apple.pop_pool(pool)
+            const lock = __objc<*void>(c"send:initWithCondition:", __objc<*void>(c"send:alloc", __objc<*void>(c"class:NSConditionLock@Foundation")), 0 as i64)
+            const asked = UniAccessQuestion.new(question: question, element: kept(e.at.ptr), a: kept(a), b: kept(b), x: x, y: y, lock: Ref { ptr: lock }, value: Ref { ptr: null })
+            asked.as_NSObject().performSelectorOnMainThread_withObject_waitUntilDone(apple.selector("uniAsk:"), None, false)
+            const until = __objc<*void>(c"send:dateWithTimeIntervalSinceNow:", __objc<*void>(c"class:NSDate@Foundation"), 6.0)
+            if !__objc<bool>(c"send:lockWhenCondition:beforeDate:", lock, 1 as i64, until) {
+                return (-25204, null)
+            }
+            defer __objc<void>(c"send:unlock", lock)
+            return asked.answer()
+        }
+        return ask_here(question, e.at.ptr, a, b, x, y)
+    }
+}
+
+/// Whether the element belongs to this program.
+unsafe fn is_own(element: *void): bool {
+    const out = alloc<i32>(1)
+    defer free(out)
+    out[0] = 0
+    const err = __objc<i32>(c"rt:AXUIElementGetPid@ApplicationServices", element, out)
+    return err == 0 && out[0] == __objc<i32>(c"rt:getpid")
+}
+
+/// `ask` on this thread.
+unsafe fn ask_here(question: Question, element: *void, a: *void, b: *void, x: f64, y: f64): (i64, *void) {
+    const out = alloc<*void>(1)
+    defer free(out)
+    out[0] = null
+    const err = match question {
+        Attribute => __objc<i32>(c"rt:AXUIElementCopyAttributeValue@ApplicationServices", element, a, out),
+        Attributes => __objc<i32>(c"rt:AXUIElementCopyMultipleAttributeValues@ApplicationServices", element, a, 0 as u32, out),
+        AttributeNames => __objc<i32>(c"rt:AXUIElementCopyAttributeNames@ApplicationServices", element, out),
+        ActionNames => __objc<i32>(c"rt:AXUIElementCopyActionNames@ApplicationServices", element, out),
+        IsSettable => {
+            const yes = alloc<u8>(1)
+            defer free(yes)
+            yes[0] = 0
+            const e = __objc<i32>(c"rt:AXUIElementIsAttributeSettable@ApplicationServices", element, a, yes)
+            if e == 0 && yes[0] == 0 { -25205 } else { e }
+        }
+        Perform => __objc<i32>(c"rt:AXUIElementPerformAction@ApplicationServices", element, a),
+        Set => __objc<i32>(c"rt:AXUIElementSetAttributeValue@ApplicationServices", element, a, b),
+        At => __objc<i32>(c"rt:AXUIElementCopyElementAtPosition@ApplicationServices", element, x as f32, y as f32, out),
+    }
+    return (err as i64, out[0])
+}
+
+/// A reference of its own to a Core Foundation object, or to none.
+unsafe fn kept(ptr: *void): Ref {
+    return Ref { ptr: if ptr == null { null } else { __objc<*void>(c"rt:CFRetain@CoreFoundation", ptr) } }
+}
+
+/// A question on its way to the main thread. It keeps what it asks with, and the answer, for
+/// a main thread that comes to it after `ask` has stopped waiting.
+objc class UniAccessQuestion: apple.NSObject {
+    question: Question
+    element: Ref
+    a: Ref
+    b: Ref
+    x: f64
+    y: f64
+    /// An `NSConditionLock`, with the condition 1 once there is an answer.
+    lock: Ref
+    error: i64 = 0
+    value: Ref
+
+    @selector("uniAsk:")
+    fn run(self, sender: apple.NSObject?) {
+        unsafe {
+            const got = ask_here(self.question, self.element.ptr, self.a.ptr, self.b.ptr, self.x, self.y)
+            __objc<void>(c"send:lock", self.lock.ptr)
+            self.error = got.0
+            self.value.ptr = got.1
+            __objc<void>(c"send:unlockWithCondition:", self.lock.ptr, 1 as i64)
+        }
+    }
+
+    /// The answer, whose reference goes to the caller.
+    fn answer(self): (i64, *void) {
+        const value = self.value.ptr
+        self.value.ptr = null
+        return (self.error, value)
+    }
+}
+
 /// One thing on the screen, in some app: the app itself, a window, a control, a piece of text.
 /// Copies refer to the same element; two elements found apart are compared with `is_same`.
 pub struct Element {
@@ -199,18 +308,15 @@ pub struct Element {
     pub fn attribute_or_none(self, name: str): Result<Value?> {
         unsafe {
             const at = apple.ns_string(name)
-            const out = alloc<*void>(1)
-            defer free(out)
-            out[0] = null
-            const err = __objc<i32>(c"rt:AXUIElementCopyAttributeValue@ApplicationServices", self.at.ptr, at.raw(), out) as i64
-            if err == -25212 || err == -25205 || err == -25213 || (err == 0 && out[0] == null) {
+            const (err, v) = ask(Question.Attribute, self, at.raw())
+            if err == -25212 || err == -25205 || err == -25213 || (err == 0 && v == null) {
                 return None
             }
             if err != 0 {
                 return error(failed(err, "cannot read {name}"))
             }
-            defer __objc<void>(c"rt:CFRelease@CoreFoundation", out[0])
-            return Some(value_of(out[0]))
+            defer __objc<void>(c"rt:CFRelease@CoreFoundation", v)
+            return Some(value_of(v))
         }
     }
 
@@ -337,14 +443,11 @@ pub struct Element {
     @blocking
     pub fn attribute_names(self): Result<List<String>> {
         unsafe {
-            const out = alloc<*void>(1)
-            defer free(out)
-            out[0] = null
-            const err = __objc<i32>(c"rt:AXUIElementCopyAttributeNames@ApplicationServices", self.at.ptr, out) as i64
+            const (err, list) = ask(Question.AttributeNames, self)
             if err != 0 {
                 return error(failed(err, "cannot list its attributes"))
             }
-            return names(out[0])
+            return names(list)
         }
     }
 
@@ -353,14 +456,11 @@ pub struct Element {
     @blocking
     pub fn action_names(self): Result<List<String>> {
         unsafe {
-            const out = alloc<*void>(1)
-            defer free(out)
-            out[0] = null
-            const err = __objc<i32>(c"rt:AXUIElementCopyActionNames@ApplicationServices", self.at.ptr, out) as i64
+            const (err, list) = ask(Question.ActionNames, self)
             if err != 0 {
                 return error(failed(err, "cannot list its actions"))
             }
-            return names(out[0])
+            return names(list)
         }
     }
 
@@ -370,11 +470,7 @@ pub struct Element {
     pub fn is_settable(self, name: str): bool {
         unsafe {
             const at = apple.ns_string(name)
-            const out = alloc<u8>(1)
-            defer free(out)
-            out[0] = 0
-            const err = __objc<i32>(c"rt:AXUIElementIsAttributeSettable@ApplicationServices", self.at.ptr, at.raw(), out) as i64
-            return err == 0 && out[0] != 0
+            return ask(Question.IsSettable, self, at.raw()).0 == 0
         }
     }
 
@@ -383,7 +479,7 @@ pub struct Element {
     pub fn perform(self, action: str): Result<void> {
         unsafe {
             const a = apple.ns_string(action)
-            const err = __objc<i32>(c"rt:AXUIElementPerformAction@ApplicationServices", self.at.ptr, a.raw()) as i64
+            const err = ask(Question.Perform, self, a.raw()).0
             if err != 0 {
                 return error(failed(err, "cannot do {action}"))
             }
@@ -410,7 +506,7 @@ pub struct Element {
             const v = make(value)?
             defer __objc<void>(c"rt:CFRelease@CoreFoundation", v)
             const at = apple.ns_string(name)
-            const err = __objc<i32>(c"rt:AXUIElementSetAttributeValue@ApplicationServices", self.at.ptr, at.raw(), v) as i64
+            const err = ask(Question.Set, self, at.raw(), v).0
             if err != 0 {
                 return error(failed(err, "cannot set {name}"))
             }
@@ -470,14 +566,11 @@ pub struct Element {
     @blocking
     pub fn element_at(self, x: f64, y: f64): Result<Element> {
         unsafe {
-            const out = alloc<*void>(1)
-            defer free(out)
-            out[0] = null
-            const err = __objc<i32>(c"rt:AXUIElementCopyElementAtPosition@ApplicationServices", self.at.ptr, x as f32, y as f32, out) as i64
-            if err != 0 || out[0] == null {
+            const (err, found) = ask(Question.At, self, x: x, y: y)
+            if err != 0 || found == null {
                 return error(failed(if err == 0 { -25212 } else { err }, "cannot find an element at {x}, {y}"))
             }
-            return owned(out[0])
+            return owned(found)
         }
     }
 
@@ -500,17 +593,14 @@ pub struct Element {
     fn copy_value(self, name: str): Result<*void> {
         unsafe {
             const at = apple.ns_string(name)
-            const out = alloc<*void>(1)
-            defer free(out)
-            out[0] = null
-            const err = __objc<i32>(c"rt:AXUIElementCopyAttributeValue@ApplicationServices", self.at.ptr, at.raw(), out) as i64
+            const (err, v) = ask(Question.Attribute, self, at.raw())
             if err != 0 {
                 return error(failed(err, "cannot read {name}"))
             }
-            if out[0] == null {
+            if v == null {
                 return error(failed(-25212, "cannot read {name}"))
             }
-            return out[0]
+            return v
         }
     }
 }
@@ -646,19 +736,16 @@ fn read_node(e: Element, actions: bool = true): Result<Node> {
         for n in SNAPSHOT_NAMES {
             __objc<void>(c"send:addObject:", names, apple.ns_string(n).raw())
         }
-        const out = alloc<*void>(1)
-        defer free(out)
-        out[0] = null
-        const err = __objc<i32>(c"rt:AXUIElementCopyMultipleAttributeValues@ApplicationServices", e.at.ptr, names, 0 as u32, out) as i64
-        if err != 0 || out[0] == null {
+        const (err, values) = ask(Question.Attributes, e, names)
+        if err != 0 || values == null {
             return error(failed(if err == 0 { -25212 } else { err }, "cannot read the element"))
         }
-        defer __objc<void>(c"rt:CFRelease@CoreFoundation", out[0])
-        const n = __objc<i64>(c"rt:CFArrayGetCount@CoreFoundation", out[0])
+        defer __objc<void>(c"rt:CFRelease@CoreFoundation", values)
+        const n = __objc<i64>(c"rt:CFArrayGetCount@CoreFoundation", values)
         var vals: List<Value?> = []
         var i: i64 = 0
         while i < n {
-            const v = __objc<*void>(c"rt:CFArrayGetValueAtIndex@CoreFoundation", out[0], i)
+            const v = __objc<*void>(c"rt:CFArrayGetValueAtIndex@CoreFoundation", values, i)
             // A missing attribute comes back as an AXValue that holds its error.
             vals.push(if v == null || is_error_value(v) { None } else { Some(value_of(v)) })
             i += 1

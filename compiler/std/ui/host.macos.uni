@@ -307,12 +307,7 @@ fn use_pane(h: shared mut Host, id: i64) {
             h.rt.use_window(i)
         }
     }
-    // Only when it differs: AppKit can call in while the runtime is held (accessibility asking for
-    // an element as a change is posted), and a held value cannot be written.
-    const glass = h.glass_ok && window_floating(h.rt) && h.rt.glass != None
-    if h.rt.native_glass != glass {
-        h.rt.native_glass = glass
-    }
+    h.rt.native_glass = h.glass_ok && window_floating(h.rt) && h.rt.glass != None
 }
 
 /// A `HostWin` that stands for none, while the one it holds the place of is out.
