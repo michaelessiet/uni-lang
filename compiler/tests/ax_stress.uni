@@ -56,7 +56,7 @@ fn look(pid: i64): Result<void> {
     const start = time.now_ms()
     while time.now_ms() - start < 12000 {
         for e in win.snapshot(max_depth: 10)?.all() {
-            if e.role == "AXButton" && e.title == "Press me" {
+            if e.role == "AXButton" && (e.title == "Press me" || e.description == "Press me") {
                 e.element.press()?
                 n += 1
             }

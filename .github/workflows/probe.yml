@@ -31,7 +31,7 @@ jobs:
           defaults write com.apple.universalaccess reduceTransparency -bool false
           for n in before before after after after after after after after after; do i=$n
             UNI_BACKTRACE=1 perl -e 'alarm 40; exec @ARGV' out/$n > /tmp/out.txt 2> /tmp/err.txt && code=0 || code=$?
-            echo "### run $i: exit $code, off main: $(sed "/SYSTEM/,\$d" /tmp/err.txt | grep -c PROBE || true), system wide: $(sed "1,/SYSTEM/d" /tmp/err.txt | grep -c PROBE || true)"; tail -3 /tmp/out.txt
+            echo "### run $i: exit $code, off main: $(sed "/SYSTEM/,\$d" /tmp/err.txt | grep -c PROBE || true), all: $(grep -c PROBE /tmp/err.txt || true)"; tail -3 /tmp/out.txt
             grep -v PROBE /tmp/err.txt | head -60 || true
           done
   open:
@@ -63,8 +63,8 @@ jobs:
         if: always()
         run: |
           compiler/target/release/uni build compiler/tests/ax_stress.uni -o /tmp/ax
-          for i in 1 2 3 4 5 6; do
+          for i in 1 2 3 4 5 6 7 8 9 10; do
             UNI_BACKTRACE=1 perl -e 'alarm 40; exec @ARGV' /tmp/ax > /tmp/out.txt 2> /tmp/err.txt && code=0 || code=$?
-            echo "### run $i: exit $code, off main: $(sed "/SYSTEM/,\$d" /tmp/err.txt | grep -c PROBE || true), system wide: $(sed "1,/SYSTEM/d" /tmp/err.txt | grep -c PROBE || true)"; tail -3 /tmp/out.txt
+            echo "### run $i: exit $code, off main: $(sed "/SYSTEM/,\$d" /tmp/err.txt | grep -c PROBE || true), all: $(grep -c PROBE /tmp/err.txt || true)"; tail -3 /tmp/out.txt
             grep -v PROBE /tmp/err.txt | head -60 || true
           done
