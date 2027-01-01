@@ -137,6 +137,8 @@ in the way. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send 
 Good places to start are the proposals in [docs/proposals/](docs/proposals/) and the
 "Still to do" and "Still open" lists in [docs/dogfooding.md](docs/dogfooding.md).
 
+To report a security hole, see [SECURITY.md](SECURITY.md).
+
 ## Plan
 
 1. Specification and example programs.
