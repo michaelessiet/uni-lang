@@ -1998,6 +1998,14 @@ pub extern objc class UIView: UIResponder {
     fn convertRect_toView(self, rect: CGRect, view: UIView?): CGRect
 }
 
+/// Something in a view that VoiceOver stops at and that is not a view: a subclass answers
+/// `accessibilityLabel`, `accessibilityTraits`, `accessibilityFrame`, `accessibilityActivate` ...
+@framework("UIKit")
+pub extern objc class UIAccessibilityElement: NSObject {
+    /// The view it is in, which is not kept.
+    fn setAccessibilityContainer(self, container: NSObject?)
+}
+
 @framework("UIKit")
 pub extern objc class UITraitCollection: NSObject {
     fn userInterfaceStyle(self): i64

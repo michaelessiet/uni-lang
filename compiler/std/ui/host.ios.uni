@@ -51,6 +51,19 @@ struct Host {
     /// The window is open and its first frame built: until then what the view reports is
     /// only read, not built.
     opened: bool = false
+    /// For VoiceOver (`spoken`): what it stops at as of the last look, made again once something
+    /// changed (`spoken_due`), and the element UIKit has for each, by path. Nothing is made, and
+    /// nothing told, until it is asked for.
+    spoken: List<Spoken> = []
+    spoken_due: bool = true
+    spoken_used: bool = false
+    spoken_elements: Map<String, apple.NSObject> = Map<String, apple.NSObject>.new()
+    /// Where VoiceOver is; and, as it was last told of them: what the row holds, what covers
+    /// everything else, and the focus.
+    spoken_at: String = ""
+    spoken_row: List<String> = []
+    spoken_top: String = ""
+    spoken_focus: String = ""
 }
 
 /// Now, in milliseconds of `apple.media_time`, the display link's clock.
@@ -91,6 +104,7 @@ fn rebuild(h: shared mut Host) {
         return
     }
     h.rt.rebuild()
+    h.spoken_due = true
     want_frame(h)
     // A build can start tasks (an `Effect`'s) whose timers the async loop learns of only as it
     // turns: outside a turn, the loop turns again at once, so that it does.
@@ -158,6 +172,23 @@ objc class UniTouchView: apple.UIView, UIKeyInput {
         changed(self.host)
     }
 
+    // ---- VoiceOver: the view holds a row of elements (spoken.uni), and is none itself.
+
+    fn isAccessibilityElement(self): bool {
+        return false
+    }
+
+    fn accessibilityElements(self): apple.NSArray? {
+        return spoken_array(self.host)
+    }
+
+    /// Two fingers drawn as a Z: away with a dialog or a menu, or Escape.
+    fn accessibilityPerformEscape(self): bool {
+        speak_escape(mut self.host.rt)
+        changed(self.host)
+        return true
+    }
+
     /// The view was laid out: its size, its scale and the layer's drawable follow, drawn at the
     /// next refresh.
     fn layoutSubviews(self) {
@@ -200,6 +231,262 @@ objc class UniTouchView: apple.UIView, UIKeyInput {
         self.host.rt.key("backspace")
         changed(self.host)
     }
+}
+
+// ---- VoiceOver: an element of the row, and what it is told.
+
+/// What VoiceOver stops at: it answers from the row as it is now, by the path of the element it
+/// stands for, and stays the same one while that is there.
+objc class UniSpokenElement: apple.UIAccessibilityElement {
+    host: shared mut Host
+    path: String
+
+    fn isAccessibilityElement(self): bool {
+        return true
+    }
+
+    fn accessibilityLabel(self): apple.NSString? {
+        const s = spoken_now(self.host, self.path) ?? return None
+        return Some(apple.ns_string(s.label))
+    }
+
+    /// A switch's is 1 or 0, as UIKit's own gives it, which VoiceOver says in the person's
+    /// language.
+    fn accessibilityValue(self): apple.NSString? {
+        const s = spoken_now(self.host, self.path) ?? return None
+        if s.role == Switch || s.role == Checkbox {
+            return Some(apple.ns_string(if s.is("checked") { "1" } else { "0" }))
+        }
+        return if s.value.len > 0 { Some(apple.ns_string(s.value)) } else { None }
+    }
+
+    fn accessibilityTraits(self): u64 {
+        const s = spoken_now(self.host, self.path) ?? return 0
+        return spoken_traits(s)
+    }
+
+    fn accessibilityFrame(self): apple.CGRect {
+        const s = spoken_now(self.host, self.path) ?? return apple.rect(0, 0, 0, 0)
+        const v = self.host.view ?? return apple.rect(0, 0, 0, 0)
+        unsafe {
+            return __objc<apple.CGRect>(c"rt:UIAccessibilityConvertFrameToScreenCoordinates@UIKit", apple.rect(s.frame.x, s.frame.y, s.frame.width, s.frame.height), v.raw())
+        }
+    }
+
+    /// Two taps anywhere: presses it, or puts the focus in a field.
+    fn accessibilityActivate(self): bool {
+        return spoken_does(self.host, self.path, "press")
+    }
+
+    fn accessibilityIncrement(self) {
+        _ = spoken_does(self.host, self.path, "increment")
+    }
+
+    fn accessibilityDecrement(self) {
+        _ = spoken_does(self.host, self.path, "decrement")
+    }
+
+    /// Three fingers moved up or down. UIKit's directions: 3 up, which is back, and 4 down.
+    fn accessibilityScroll(self, direction: i64): bool {
+        if direction != 3 && direction != 4 {
+            return false
+        }
+        const h = self.host
+        const path = self.path.copy()
+        if !speak_scroll(mut h.rt, path, direction == 4) {
+            return false
+        }
+        changed(h)
+        post_voice_over("UIAccessibilityPageScrolledNotification", null)
+        return true
+    }
+
+    fn accessibilityPerformEscape(self): bool {
+        speak_escape(mut self.host.rt)
+        changed(self.host)
+        return true
+    }
+
+    /// VoiceOver came to it: it comes into sight, and VoiceOver's frame with it.
+    fn accessibilityElementDidBecomeFocused(self) {
+        const h = self.host
+        const path = self.path.copy()
+        h.spoken_at = path.copy()
+        if speak_into_view(mut h.rt, path) {
+            changed(h)
+            post_voice_over("UIAccessibilityLayoutChangedNotification", self.object().raw())
+        }
+    }
+}
+
+/// The row as it is now: made again when something changed since it was last made, and the
+/// elements of what is gone let go.
+fn spoken_look(h: shared mut Host) {
+    if !h.spoken_due {
+        return
+    }
+    h.spoken_due = false
+    h.spoken = spoken(h.rt)
+    var gone: List<String> = []
+    for path in h.spoken_elements.keys() {
+        if !h.spoken.iter().any((s) => s.path == path) {
+            gone.push(path.copy())
+        }
+    }
+    for path in gone {
+        _ = h.spoken_elements.remove(path)
+    }
+}
+
+fn spoken_now(h: shared mut Host, path: str): Spoken? {
+    spoken_look(h)
+    for s in h.spoken {
+        if s.path == path {
+            return Some(s.copy())
+        }
+    }
+    return None
+}
+
+/// UIKit's elements for the row, the same one for the same path each time.
+fn spoken_array(h: shared mut Host): apple.NSArray {
+    spoken_look(h)
+    if !h.spoken_used {
+        h.spoken_used = true
+        h.spoken_row = h.spoken.iter().map((s) => s.path.copy()).to_list()
+        h.spoken_top = covering_path(h)
+        h.spoken_focus = h.rt.focus.copy()
+    }
+    unsafe {
+        const out = apple.NSMutableArray.arrayWithCapacity(h.spoken.len as u64)
+        for k in 0..h.spoken.len {
+            const path = h.spoken[k].path.copy()
+            out.addObject(spoken_element(h, path))
+        }
+        return out.as_NSArray()
+    }
+}
+
+fn spoken_element(h: shared mut Host, path: str): apple.NSObject {
+    if const e = h.spoken_elements.get(path) {
+        return e.copy()
+    }
+    unsafe {
+        const e = UniSpokenElement.new(host: h, path: path.copy())
+        if const v = h.view {
+            e.as_UIAccessibilityElement().setAccessibilityContainer(Some(v.as_NSObject()))
+        }
+        const o = e.as_NSObject()
+        h.spoken_elements[path.copy()] = o.copy()
+        return o
+    }
+}
+
+fn spoken_does(h: shared mut Host, path: str, action: str): bool {
+    const did = speak_perform(mut h.rt, path, action)
+    if did {
+        changed(h)
+        sync_keyboard(h)
+    }
+    return did
+}
+
+fn covering_path(h: shared mut Host): String {
+    const top = covering(access_tree(h.rt)) ?? return ""
+    return top.path.copy()
+}
+
+/// At rest after something changed, tells VoiceOver once it has asked for the row: another thing
+/// covers the rest, and it starts there; the focus went to a field, and it goes with it; or other
+/// elements are there. New words in an element it has are read when it comes to them.
+fn tell_voice_over(h: shared mut Host) {
+    if !h.spoken_used || !h.spoken_due {
+        return
+    }
+    spoken_look(h)
+    const row = h.spoken.iter().map((s) => s.path.copy()).to_list()
+    const top = covering_path(h)
+    const focus = h.rt.focus.copy()
+    const was_row = swap_out(mut h.spoken_row, row.copy())
+    const was_top = swap_out(mut h.spoken_top, top.copy())
+    const was_focus = swap_out(mut h.spoken_focus, focus.copy())
+    if top != was_top {
+        post_voice_over("UIAccessibilityScreenChangedNotification", null)
+        return
+    }
+    if focus != was_focus && focus != h.spoken_at && h.typing {
+        if row.iter().any((p) => p == focus) {
+            unsafe {
+                post_voice_over("UIAccessibilityLayoutChangedNotification", spoken_element(h, focus).raw())
+            }
+            return
+        }
+    }
+    if row != was_row {
+        post_voice_over("UIAccessibilityLayoutChangedNotification", null)
+    }
+}
+
+/// Posts one of UIKit's accessibility notifications, by its name.
+fn post_voice_over(name: str, about: *void) {
+    unsafe {
+        const at = uikit_symbol(name) as *u32
+        if at != null {
+            __objc<void>(c"rt:UIAccessibilityPostNotification@UIKit", at[0], about)
+        }
+    }
+}
+
+/// Where UIKit keeps a constant of its own; null when this system has none by that name.
+fn uikit_symbol(name: str): *void {
+    unsafe {
+        // RTLD_DEFAULT: in any library the app has loaded.
+        const c = name.to_c()
+        return __objc<*void>(c"rt:dlsym", (-2 as i64) as *void, c.ptr)
+    }
+}
+
+fn trait(name: str): u64 {
+    unsafe {
+        const at = uikit_symbol(name) as *u64
+        return if at == null { 0 } else { at[0] }
+    }
+}
+
+/// What UIKit's own control of a class says it is: a text field and a switch have traits that no
+/// constant names on every version.
+fn traits_of(control: str): u64 {
+    unsafe {
+        const o = match control {
+            "switch" => __objc<*void>(c"send:init", __objc<*void>(c"send:alloc", __objc<*void>(c"class:UISwitch@UIKit")))
+            _ => __objc<*void>(c"send:init", __objc<*void>(c"send:alloc", __objc<*void>(c"class:UITextField@UIKit")))
+        }
+        const t = __objc<u64>(c"send:accessibilityTraits", o)
+        __objc<void>(c"rt:objc_release", o)
+        return t
+    }
+}
+
+fn spoken_traits(s: Spoken): u64 {
+    var t = match s.role {
+        Button | IconButton | Row | Select | MenuItem | Tab | Radio => trait("UIAccessibilityTraitButton")
+        Switch | Checkbox => traits_of("switch") | trait("UIAccessibilityTraitButton")
+        TextField | TextArea => traits_of("field")
+        Slider => trait("UIAccessibilityTraitAdjustable")
+        Heading => trait("UIAccessibilityTraitHeader")
+        Link => trait("UIAccessibilityTraitLink")
+        Image | Video => trait("UIAccessibilityTraitImage")
+        Text => trait("UIAccessibilityTraitStaticText")
+        Progress => trait("UIAccessibilityTraitUpdatesFrequently")
+        _ => 0 as u64
+    }
+    if s.is("selected") || (s.role == Radio && s.is("checked")) {
+        t = t | trait("UIAccessibilityTraitSelected")
+    }
+    if s.is("disabled") {
+        t = t | trait("UIAccessibilityTraitNotEnabled")
+    }
+    return t
 }
 
 /// The notifications the host takes, its timer and the display link's tick, and the async
@@ -598,9 +885,13 @@ fn turn(h: shared mut Host, to: f64, frame: bool) {
     }
     if frame && h.frame_due {
         draw_window(h)
+        h.spoken_due = true
     }
     sync_keyboard(h)
     const moving = animating(h.rt) && h.visible
+    if !moving {
+        tell_voice_over(h)
+    }
     run_link(h, moving || h.frame_due)
     var wait = next as f64
     if built {

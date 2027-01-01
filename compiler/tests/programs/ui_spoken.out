@@ -1,0 +1,28 @@
+Settings, heading
+Saved, text
+Sound, switch, unchecked
+Loudness, slider = 5
+Name, text field = First and last
+Row 0, row
+Row 1, row
+Row 2, row
+Row 3, row, out of sight
+Row 4, row, out of sight
+Row 5, row, out of sight
+Row 6, row, out of sight
+Row 7, row, out of sight
+Row 8, row, out of sight
+Row 9, row, out of sight
+Row 10, row, out of sight
+Row 11, row, out of sight
+Delete, button, disabled
+
+ok      the row of what is read
+ok      what is out of sight is come to, and pressed
+ok      a switch, a slider and a field
+Delete it?, text
+It can't be brought back., text
+Keep, button
+
+ok      a dialog is all there is while it is open
+4 passed, 0 failed
