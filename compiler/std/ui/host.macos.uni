@@ -689,20 +689,21 @@ objc class UniGlassFace: apple.NSButton {
 
 /// A menu of a window that shows the system's controls (`native_glass`), opened by the
 /// framework (a menu button, a select, a context menu): shown as the system's menu instead,
-/// below its element or at the pointer. The framework's own closes at once; the items' tags
-/// are their places in `popup_items`, which `run_chosen` runs. AppKit's menu runs its own loop
-/// until it closes, so it is shown from the run loop (`uniPopUp:`), not inside a turn.
+/// by its element as the framework's own is (`menu_y`), or at the pointer. The framework's own
+/// closes at once; the items' tags are their places in `popup_items`, which `run_chosen` runs.
+/// AppKit's menu runs its own loop until it closes, so it is shown from the run loop
+/// (`uniPopUp:`), not inside a turn.
 fn pop_menu(h: shared mut Host) {
     if !h.rt.native_glass || h.rt.menus.len == 0 || h.popup_win >= 0 {
         return
     }
     const owner = h.rt.menus[0].owner.copy()
     const items = menu_items_whole(h.rt, owner)
-    // Below its element, or where the pointer is for a context menu.
-    var at = apple.CGPoint { x: h.rt.pointer_x, y: h.rt.pointer_y }
+    // The element it goes by, or none for a context menu, which goes where the pointer is.
+    var by: Rect? = None
     if const n = find(h.rt.tree, owner) {
         if n.kind == MenuButton || n.kind == Select {
-            at = apple.CGPoint { x: n.frame.x, y: n.frame.y + n.frame.height + 4 }
+            by = Some(n.frame)
         }
     }
     // The framework's menu stays open, not drawn, while the system's is up: its items are
@@ -714,9 +715,12 @@ fn pop_menu(h: shared mut Host) {
         const menu = apple.NSMenu.alloc().initWithTitle(apple.ns_string(""))
         var actions: List<String> = []
         add_program_items(menu, items, target, mut actions)
+        h.popup_at = match by {
+            Some(f) => apple.CGPoint { x: f.x, y: menu_y(f, menu.size().height, h.rt.height) }
+            None => apple.CGPoint { x: h.rt.pointer_x, y: h.rt.pointer_y }
+        }
         h.popup_items = actions
         h.popup_menu = Some(menu)
-        h.popup_at = at
         const modes = apple.NSMutableArray.arrayWithCapacity(1)
         modes.addObject(apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE).as_NSObject())
         target.performSelector_withObject_afterDelay_inModes(apple.selector("uniPopUp:"), None, 0, modes.as_NSArray())

@@ -1030,6 +1030,8 @@ pub extern objc class NSMenu: NSObject {
     fn addItem(self, item: NSMenuItem)
     fn addItemWithTitle_action_keyEquivalent(self, title: NSString, action: *void, key: NSString): NSMenuItem
     fn setAutoenablesItems(self, flag: bool)
+    /// How big the menu is on the screen, known before it is shown.
+    fn size(self): CGSize
     fn popUpMenuPositioningItem_atLocation_inView(self, item: NSMenuItem?, location: CGPoint, view: NSView?): bool
 }
 

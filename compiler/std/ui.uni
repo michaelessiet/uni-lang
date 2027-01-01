@@ -4456,7 +4456,7 @@ struct Runtime {
     grounds: List<Rgba> = []
     /// The focus as the last frame left it.
     settled_focus: String = ""
-    /// The elements with `autofocus`, or whose `focused` was true, at the last frame.
+    /// What asked for the focus at the last frame (`autofocus_paths`).
     autofocused: Set<String> = Set<String> {}
     scroll: Map<String, f64> = Map<String, f64> {}
     /// The effects in the view, and those whose results were given: (path, key).
@@ -5111,7 +5111,7 @@ struct Runtime {
     }
 
     /// An element with `autofocus: true` takes the focus when it appears, and one with
-    /// `focused:` when that becomes true.
+    /// `focused:` when that becomes true; one with both, both times.
     fn autofocus(mut self) {
         var asking: List<String> = []
         autofocus_paths(self.tree, mut asking)
@@ -5119,7 +5119,7 @@ struct Runtime {
         var take: String = ""
         for p in asking {
             if !self.autofocused.contains(p) && take.len == 0 {
-                take = p.copy()
+                take = p[0..(p.find("\t") ?? p.len)].copy()
             }
             fresh.insert(p.copy())
         }
@@ -7225,9 +7225,14 @@ fn focusable_at(n: Node, path: str): String {
     return best
 }
 
+/// The elements that ask for the focus: with `autofocus`, by their path; with `focused:` true, by
+/// that and "\tfocused", so that one with both is seen to ask again.
 fn autofocus_paths(n: Node, mut out: List<String>) {
-    if (n.style.autofocus || n.style.focus_when) && focusable(n) {
+    if n.style.autofocus && focusable(n) {
         out.push(n.path.copy())
+    }
+    if n.style.focus_when && focusable(n) {
+        out.push("{n.path}\tfocused")
     }
     for c in n.children {
         autofocus_paths(c, mut out)

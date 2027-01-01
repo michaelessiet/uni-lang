@@ -91,6 +91,41 @@ test "focused: takes the focus when it becomes true" {
     print("again: {app.focused() == app.path_of(role: TextField, label: "Code")}")
 }
 
+/// A message box with the caret from the start, that a menu's choice gives it back to.
+struct Chat implements ui.Component {
+    text: String = ""
+    mode: String = "Ask"
+    back: bool = false
+
+    fn view(self): ui.View<Chat> {
+        return Column(padding: 12) {
+            TextArea(self.text, on_change: (mut me, t) => me.text = t, label: "Message", autofocus: true, focused: self.back, on_blur: (mut me) => me.back = false)
+            MenuButton(self.mode) {
+                for m in ["Ask", "Auto"] {
+                    const picked = m.copy()
+                    MenuItem("Use {m}", on_click: (mut me) => me.pick(picked))
+                }
+            }
+        }
+    }
+
+    fn pick(mut self, mode: str) {
+        self.mode = mode.copy()
+        self.back = true
+    }
+}
+
+test "focused: takes the focus back where autofocus gave it first" {
+    var app = ui.testing.start(Chat {})
+    print("at the start: {app.focused_label()}")
+    for mode in ["Auto", "Ask"] {
+        const now = app.root.mode.copy()
+        app.click(text: now)
+        app.click(text: "Use {mode}")
+        print("{app.root.mode}: {app.focused_label()}")
+    }
+}
+
 test "a keymap with key contexts and a sequence" {
     var app = ui.testing.start(Editor {})
     app.press("cmd-k")

@@ -358,9 +358,17 @@ fn layer_caret(mut rt: Runtime, trail: [i64]): Rect? {
     return editor_caret(mut rt, by)
 }
 
+/// How far down a menu `h` high goes, that the element at `by` opened, in a window `wh` high:
+/// below the element, or above it where it would pass the window's bottom edge and fits above.
+fn menu_y(by: Rect, h: f64, wh: f64): f64 {
+    const below = by.y + by.height + 4
+    const above = by.y - h - 4
+    return if below + h > wh - 4 && above >= 4 { above } else { below }
+}
+
 /// Where a layer goes, `w` by `h`: a popover where its placement says, a dialog in the middle,
-/// a menu below its button, beside its item, or where it was opened; each kept inside the
-/// window.
+/// a menu by its button (`menu_y`), beside its item, or where it was opened; each kept inside
+/// the window.
 fn place_layer(rt: Runtime, layer: Node, trail: [i64], w: f64, h: f64, caret: Rect? = None): (f64, f64) {
     const parent = node_at(rt.tree, trail[0..trail.len - 1], 0)
     var p = parent.frame
@@ -414,10 +422,7 @@ fn place_layer(rt: Runtime, layer: Node, trail: [i64], w: f64, h: f64, caret: Re
                 }
             } else {
                 x = p.x
-                y = p.y + p.height + 4
-                if y + h > wh - 4 && p.y - h - 4 >= 4 {
-                    y = p.y - h - 4
-                }
+                y = menu_y(p, h, wh)
             }
         }
         _ => {

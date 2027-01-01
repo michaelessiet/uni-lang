@@ -14,6 +14,10 @@ field focused: true
 find after leaving: false
 again: true
 ok      focused: takes the focus when it becomes true
+at the start: Message
+Auto: Message
+Ask: Message
+ok      focused: takes the focus back where autofocus gave it first
 ["palette", "run print(1)", "save"]
 ["palette", "run print(1)", "save", "palette"]
 text "", panel true
@@ -24,4 +28,4 @@ ok      a keymap with key contexts and a sequence
 2 bindings, the second f1 to app::Save
 error: the action bound to "a" is not a name
 ok      a keymap built in code
-4 passed, 0 failed
+5 passed, 0 failed

@@ -109,3 +109,48 @@ test "the wheel over an open menu does not scroll what is behind it" {
     app.scroll_at(m.x + 20, m.y + 20, 120)
     print("the page behind: {app.scroll_offset(key: 9)}")
 }
+
+/// Three buttons with a menu: at the top of the window, in its middle, where the menu fits
+/// neither under it nor over it, and at its foot.
+struct Foot implements ui.Component {
+    level: i64 = 0
+
+    fn view(self): ui.View<Foot> {
+        return Window("Foot", width: 320, height: 240) {
+            Column(padding: 8, height: 240) {
+                self.menu("Top")
+                Spacer()
+                self.menu("Middle")
+                Spacer()
+                self.menu("Foot")
+            }
+        }
+    }
+
+    fn menu(self, name: str): ui.View<Foot> {
+        return MenuButton(name) {
+            for i in 0..5 {
+                MenuItem("{name} {i + 1}", on_click: (mut me) => me.level = i)
+            }
+        }
+    }
+}
+
+/// Whether two places are the same, but for the rounding to whole pixels.
+fn near(a: f64, b: f64): bool {
+    return a - b < 1 && b - a < 1
+}
+
+test "a button's menu goes above it where there is no room below" {
+    var app = ui.testing.start(Foot {})
+    for name in ["Top", "Foot"] {
+        app.click(label: name)
+        const b = app.frame_of(label: name)
+        const m = app.frame_of(role: Menu)
+        print("{name}: below {near(m.y, b.y + b.height + 4)}, above {near(m.y, b.y - m.height - 4)}, in the window {m.y >= 4 && m.y + m.height <= 236}")
+        app.press("escape")
+    }
+    app.click(label: "Middle")
+    const m = app.frame_of(role: Menu)
+    print("Middle: in the window {m.y >= 4 && m.y + m.height <= 236}")
+}

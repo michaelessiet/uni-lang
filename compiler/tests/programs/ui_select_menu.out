@@ -14,4 +14,8 @@ chosen: 39
 ok      a menu taller than the window stays in it and scrolls
 the page behind: 0.0
 ok      the wheel over an open menu does not scroll what is behind it
-4 passed, 0 failed
+Top: below true, above false, in the window true
+Foot: below false, above true, in the window true
+Middle: in the window true
+ok      a button's menu goes above it where there is no room below
+5 passed, 0 failed

@@ -157,4 +157,15 @@ async fn drive(step: i64): bool {
 fn main() {
     ui.run(Menus {})
     print("closed")
+    // A menu's size is known before it is shown, by which a window's goes above its button
+    // where there is no room below.
+    unsafe {
+        const menu = apple.NSMenu.alloc().initWithTitle(apple.ns_string(""))
+        const none = menu.size().height
+        for t in ["One", "Two", "Three"] {
+            const _ = menu.addItemWithTitle_action_keyEquivalent(apple.ns_string(t), null, apple.ns_string(""))
+        }
+        const three = menu.size().height
+        print("a menu not shown yet has its height: {three > none + 30 && three < 200}")
+    }
 }

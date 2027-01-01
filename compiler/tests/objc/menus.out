@@ -4,3 +4,4 @@ exported: pdf
 sidebar: false, checked: false
 locked enabled: false, made: 1
 closed
+a menu not shown yet has its height: true

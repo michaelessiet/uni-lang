@@ -119,7 +119,11 @@ Everything since 0.1.0.
   under the pointer, a row's buttons, is drawn there with `.shown_on_hover()`, without a build
   for each row crossed.
 - A `ui` window can float over other programs' windows (`Window(floating: true)`). With `glass`
-  on macOS 26 and later it has the system's own Liquid Glass buttons, menus and tooltips.
+  on macOS 26 and later it has the system's own Liquid Glass buttons, menus and tooltips. The
+  menu of a button at the foot of such a window opens above it, over the window, as a menu
+  the framework draws does.
+- `focused:` gives an element the focus each time it becomes true where `autofocus` is set too: a
+  field that had the focus from the start couldn't be given it back.
 - A `ui` window has a largest size as well as a least one (`Window(max_width:, max_height:)`),
   both followed as the view changes; `resizable: false` keeps it the size it is, and
   `on_full_screen` tells the program when it fills the screen.
