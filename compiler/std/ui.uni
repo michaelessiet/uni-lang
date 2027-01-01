@@ -1079,6 +1079,8 @@ pub struct View<S> {
     dark_theme: Theme? = None
     title_bar: TitleBar = Standard
     glass: f64? = None
+    /// The pieces of a `.highlighted()` text.
+    pieces: List<editor.Highlight> = []
     /// An editor's buffer, its handler for edits, and what highlights its text.
     buffer: shared mut editor.Buffer? = None
     edited: fn(mut S)? = None
@@ -2044,6 +2046,19 @@ pub struct View<S> {
         return v
     }
 
+    /// Gives the pieces of a `Text` the colours the theme has for code, each by its name, as an
+    /// editor's text has them from a highlighter: `Text(code, mono: true).highlighted(pieces)`. The
+    /// pieces are in order, in bytes of the text; what none names keeps the text's own colour. For
+    /// code it costs far less than a `RichText` with a `Span` for each piece.
+    pub fn highlighted(own self, own pieces: List<editor.Highlight>): View<S> {
+        var v = self
+        if v.kind == Text && pieces.len > 0 {
+            v.kind = RichText
+            v.pieces = pieces
+        }
+        return v
+    }
+
     /// Says what this view is to a screen reader, where its kind does not: `role` in place of
     /// its kind's (a `Row` of segments is a `TabList`, a drawn switch a `Switch`), `label` its
     /// name, `value` what it is set to, `checked` whether a switch, checkbox or radio button is
@@ -2819,7 +2834,7 @@ struct Node {
     effect: i64 = -1
     keys: List<KeySlot> = []
     /// The pieces of a `RichText`'s text, each with its own style.
-    spans: List<SpanSpec> = []
+    spans: shared List<SpanSpec>? = None
     frame: Rect = Rect {}
     /// A menu item's shortcut; a text field's placeholder.
     detail: String = ""
@@ -2890,8 +2905,21 @@ struct Node {
 struct SpanSpec {
     start: i64
     end: i64
-    style: Style
+    style: SpanStyle
     click: i64 = -1
+}
+
+/// What a piece changes of its text's style: the part of a `Style` a `Span` can give, as a text of
+/// code has hundreds of them.
+struct SpanStyle {
+    size: f64? = None
+    weight: Weight? = None
+    color: Color? = None
+    italic: bool = false
+    underline: bool = false
+    strikethrough: bool = false
+    code: String = ""
+    mono: bool = false
 }
 
 struct Lower<S> {
@@ -3089,7 +3117,30 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
             return n
         }
         RichText => {
-            // Its spans become one text, each piece with its style and its handler.
+            // Its spans become one text, each piece with its style and its handler. They are shared by
+            // the copies of the node: a line of code has a dozen, and each frame copies its nodes.
+            var spans: List<SpanSpec> = []
+            var at = 0
+            for p in v.pieces {
+                // Cut to fit, and each on whole characters.
+                const start = on_character(n.text, if p.start > at { p.start } else { at })
+                const end = on_character(n.text, if p.end < n.text.len { p.end } else { n.text.len })
+                if end <= start {
+                    continue
+                }
+                if start > at {
+                    spans.push(SpanSpec { start: at, end: start, style: SpanStyle {} })
+                }
+                spans.push(SpanSpec { start: start, end: end, style: SpanStyle { code: p.name.copy() } })
+                at = end
+            }
+            if spans.len > 0 {
+                if at < n.text.len {
+                    spans.push(SpanSpec { start: at, end: n.text.len, style: SpanStyle {} })
+                }
+                n.spans = Some(shared spans)
+                return n
+            }
             for i in 0..v.children.len {
                 if v.children[i].kind == Span {
                     const start = n.text.len
@@ -3099,8 +3150,11 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
                         cx.table.actions.push(take(mut v.children[i].click)!)
                         click = cx.table.actions.len - 1
                     }
-                    n.spans.push(SpanSpec { start: start, end: n.text.len, style: v.children[i].style.copy(), click: click })
+                    spans.push(SpanSpec { start: start, end: n.text.len, style: span_style(v.children[i].style), click: click })
                 }
+            }
+            if spans.len > 0 {
+                n.spans = Some(shared spans)
             }
             return n
         }
@@ -3491,11 +3545,24 @@ fn base_style(n: Node): text.Style {
     return text.Style { size: font_size(n), weight: weight_value(n.style.weight), italic: n.style.italic, family: family.copy(), color: 0, underline: n.style.underline, strikethrough: n.style.strikethrough }
 }
 
+fn span_style(s: Style): SpanStyle {
+    return SpanStyle { size: s.size, weight: s.weight.copy(), color: s.color.copy(), italic: s.italic, underline: s.underline, strikethrough: s.strikethrough, code: s.code.copy(), mono: s.mono }
+}
+
+/// The start of the character that byte `i` is in.
+fn on_character(s: str, i: i64): i64 {
+    var at = i
+    while at > 0 && at < s.len && (s[at] & 0xc0) == 0x80 {
+        at -= 1
+    }
+    return at
+}
+
 fn text_spec(n: Node, scale: f64): TextSpec {
     const base = base_style(n)
     var spans: List<text.Span> = []
-    if n.kind == RichText && n.spans.len > 0 {
-        for sp in n.spans {
+    if const specs = n.spans {
+        for sp in specs {
             var st = base.copy()
             if const size = sp.style.size {
                 st.size = size
@@ -3532,12 +3599,14 @@ fn area_spec(n: Node, mut texts: TextSystem): TextSpec {
 
 /// The colour of span `span` of a text element.
 fn span_color(theme: Theme, n: Node, span: i64, otherwise: Rgba): Rgba {
-    if n.kind == RichText && span < n.spans.len {
-        if const c = n.spans[span].style.color {
-            return resolve(theme, c)
-        }
-        if n.spans[span].style.code.len > 0 {
-            return code_style(theme, n.spans[span].style.code).0
+    if const specs = n.spans {
+        if span < specs.len {
+            if const c = specs[span].style.color {
+                return resolve(theme, c)
+            }
+            if specs[span].style.code.len > 0 {
+                return code_style(theme, specs[span].style.code).0
+            }
         }
     }
     if const c = n.style.color {
@@ -7268,9 +7337,11 @@ fn takes_input(n: Node): bool {
 }
 
 fn has_span_clicks(n: Node): bool {
-    for sp in n.spans {
-        if sp.click >= 0 {
-            return true
+    if const specs = n.spans {
+        for sp in specs {
+            if sp.click >= 0 {
+                return true
+            }
         }
     }
     return false
@@ -7287,7 +7358,8 @@ fn span_click_at(mut texts: TextSystem, n: Node, x: f64, y: f64): i64 {
     const l = texts.setter.layout_rich(spec.text, spec.spans, options)
     const px = x - n.frame.x - n.style.padding_left
     const py = y - n.frame.y - n.style.padding_top
-    for sp in n.spans {
+    const specs = n.spans ?? return -1
+    for sp in specs {
         if sp.click >= 0 {
             for r in l.selection_rects(sp.start, sp.end) {
                 if px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height {

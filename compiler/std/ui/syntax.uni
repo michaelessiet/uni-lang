@@ -537,22 +537,22 @@ fn highlighted_line(mut rt: Runtime, g: EditorGeometry, shown: str, pieces: [Pie
         const end = shown_at(p.end, composed_at, composed)
         if start > at {
             spans.push(text.Span { start: at, end: start, style: plain.copy() })
-            specs.push(SpanSpec { start: at, end: start, style: Style {} })
+            specs.push(SpanSpec { start: at, end: start, style: SpanStyle {} })
         }
         if end > start {
             const color = p.color ?? token_color(rt.theme, p.token)
             spans.push(text.Span { start: start, end: end, style: text.Style { size: EDITOR_SIZE, weight: if p.bold { 700 } else { 400 }, italic: p.italic } })
-            specs.push(SpanSpec { start: start, end: end, style: Style { color: rgb_of(color), weight: if p.bold { Some(Weight.Bold) } else { None }, italic: p.italic } })
+            specs.push(SpanSpec { start: start, end: end, style: SpanStyle { color: rgb_of(color), weight: if p.bold { Some(Weight.Bold) } else { None }, italic: p.italic } })
         }
         at = end
     }
     if at < shown.len {
         spans.push(text.Span { start: at, end: shown.len, style: plain.copy() })
-        specs.push(SpanSpec { start: at, end: shown.len, style: Style {} })
+        specs.push(SpanSpec { start: at, end: shown.len, style: SpanStyle {} })
     }
     const options = if g.wraps { text.Options { width: Some(g.wrap_width), scale: rt.texts.scale } } else { text.Options { wrap: false, scale: rt.texts.scale } }
     const l = rt.texts.setter.layout_rich(shown, spans, options)
-    return (l, Node { kind: RichText, spans: specs })
+    return (l, Node { kind: RichText, spans: Some(shared specs) })
 }
 
 /// The pieces of line `start` to `end` from a highlighter's highlights of the lines in view,
