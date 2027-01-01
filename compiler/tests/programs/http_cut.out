@@ -1,0 +1,2 @@
+ok      a request waiting for its answer ends at once, streamed or not, and its connection closes
+1 passed, 0 failed

@@ -25,6 +25,8 @@ struct Host {
     glass: apple.NSView? = None
     title: String = ""
     marked: String = ""
+    /// When the last key that went to the runtime was pressed, by its event.
+    key_at: f64 = -1
     /// The id of the program's window in place (`Runtime.wins`), 0 for the view's own; -1
     /// while none is. The others, each with its id.
     pane_id: i64 = -1
@@ -2453,11 +2455,26 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
                     }
                 }
             }
+            self.host.key_at = event.timestamp()
             if const chord = chord_of(event, named) {
                 self.host.rt.key(chord)
             }
         }
         changed(self.host)
+    }
+
+    /// Command and a period, which AppKit never sends to `keyDown:` of the key window: it is the
+    /// old way to cancel, and comes as this. It is the key a program bound (`cmd-.`), as any other.
+    /// Escape comes by `keyDown:`, and is not sent a second time here.
+    @selector("cancelOperation:")
+    fn cancelled(self, sender: apple.NSObject?) {
+        unsafe {
+            const event = apple.NSApplication.sharedApplication().currentEvent() ?? return
+            if event.event_type() != apple.NS_EVENT_KEY_DOWN || (event.modifierFlags() & apple.NS_FLAG_COMMAND) == 0 || event.timestamp() == self.host.key_at {
+                return
+            }
+            self.keyDown(event)
+        }
     }
 
     // ---- Accessibility: the view holds the window's elements, as the accessibility tree

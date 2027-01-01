@@ -308,6 +308,7 @@ optional, with defaults meant for talking to servers on the internet:
 | `headers` | none | Sent with every request |
 | `keep_alive` | `true` | Whether to keep connections for later requests |
 | `max_per_host` | 64 | Connections open at once to one server; more requests wait for one, within `total_timeout_ms`; 0 for no limit |
+| `cut` | none | An `http.Cut`, which ends requests that wait for their answer from another thread: [Ending a request](#ending-a-request) |
 | `max_idle_per_host` | 8 | Unused connections kept for each server |
 | `idle_timeout_ms` | 60 s | How long a kept connection may wait unused before it is closed rather than reused |
 | `verify` | `true` | Whether to check the server's certificate for `https` |
@@ -414,6 +415,24 @@ Events are read as the HTML standard says (`text/event-stream`): `data` lines ar
 seen, and comments and events with no data are skipped. `e.json()` parses an event's data.
 `http.EventDecoder` does the same for bytes from anywhere else: `d.feed(bytes)` adds what came
 and `d.next()` gives each whole event, with `d.last_id()` and `d.retry_ms()` for reconnecting.
+
+### Ending a request
+
+A streamed response is ended with `res.close()`, from any thread. Before its headers have come
+there is no response to close, and a model can take a minute to begin: an `http.Cut` ends the
+request then.
+
+```uni
+const cut = http.Cut {}
+const client = http.Client { cut: Some(cut.copy()) }
+const t = spawn(() => client.send_streaming_blocking("POST", url, headers, body))
+cut.now()                     // the Stop button: the wait ends, and the connection closes
+const why = t.wait().err()    // http.is_cut(why!) is true
+cut.renew()                   // requests can be made again
+```
+
+Until `renew`, every request made with it fails at once, so one that was about to be sent when
+`now` was called isn't sent either. A connection still being opened is given up when it opens.
 
 ## WebSockets
 

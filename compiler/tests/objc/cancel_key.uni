@@ -1,0 +1,71 @@
+// Command and a period on macOS: a program's `cmd-.` runs, once, with the focus in a text field
+// or not. AppKit keeps the key from `keyDown:` of the key window and sends `cancelOperation:`
+// in its place, as it does for a dialog's Cancel. Escape runs its own once too.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Stopper implements ui.Component {
+    stops: i64 = 0
+    escapes: i64 = 0
+    words: String = ""
+
+    fn view(self): ui.View<Stopper> {
+        return Window("Stopper", width: 300, height: 160, on_key: [Key("cmd-.", (mut me) => me.stop()), Key("escape", (mut me) => me.escape())]) {
+            Column(padding: 16, gap: 8) {
+                Text("{self.stops}")
+                TextArea(self.words, label: "Words", autofocus: true, on_change: (mut me, t) => me.words = t)
+                Effect(key: 1, run: () => drive(), then: (mut me, _: bool) => {})
+            }
+        }
+    }
+
+    fn stop(mut self) {
+        self.stops += 1
+        print("stop {self.stops}")
+    }
+
+    fn escape(mut self) {
+        self.escapes += 1
+        print("escape {self.escapes}")
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+    }
+}
+
+/// A key as the keyboard sends it: queued, and given out by the program's own loop. `at` is when it
+/// was pressed.
+fn key(chars: str, code: u16, flags: u64, at: f64) {
+    unsafe {
+        const n = __objc<i64>(c"send:windowNumber", window())
+        const cls = __objc<*void>(c"class:NSEvent@AppKit")
+        const s = apple.ns_string(chars)
+        const e = __objc<*void>(c"send:keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:", cls, 10 as u64, apple.CGPoint { x: 0, y: 0 }, flags, at, n, null, s.raw(), s.raw(), false, code)
+        __objc<void>(c"send:postEvent:atStart:", apple.NSApplication.sharedApplication().raw(), e, false)
+    }
+}
+
+async fn drive(): bool {
+    await time.sleep(500)
+    key(".", 47, apple.NS_FLAG_COMMAND, 1.0)
+    await time.sleep(200)
+    key("\u{1b}", 53, 0, 2.0)
+    await time.sleep(200)
+    key(".", 47, apple.NS_FLAG_COMMAND, 3.0)
+    await time.sleep(200)
+    unsafe {
+        __objc<void>(c"send:performClose:", window(), null)
+    }
+    return true
+}
+
+fn main() {
+    ui.run(Stopper {})
+    print("closed")
+}
