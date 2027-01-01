@@ -1,0 +1,4 @@
+ok      a field is as tall as its own text, and a text area grows by its own lines
+ok      a click in larger text finds the letter that is there
+ok      a label in a size of its own makes its button wider, by its padding no more
+3 passed, 0 failed
