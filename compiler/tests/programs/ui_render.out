@@ -2,5 +2,6 @@ ok      a frame view's frames, drawn from textures of their own
 ok      the counter, drawn
 ok      the to-do list, drawn
 ok      the kitchen sink: its scene, then drawn
+ok      what is dimmed alone takes no layer
 ok      every command of a scene, by hand
-5 passed, 0 failed
+6 passed, 0 failed

@@ -35,7 +35,7 @@ bitmap 136 8 48 48 tile=49,33 48x48 grayscale
 quad 192 8 48 48 fill=#ececf0ff
 bitmap 192 20 48 24 tile=65,0 48x24
 layer clip=8 64 40 40
-path 8 64 39 39 #d2d2d7ff triangles=120
+quad 9 65 38 38 border=#d2d2d7ff/2 radius=19
 quad 8 94 40 10 fill=#366ffbff radius=4
 text 17 76 22 16 #6e6e73ff size=11 "0.25"
 end layer
@@ -80,7 +80,7 @@ bitmap 136 8 48 48 tile=49,33 48x48 grayscale
 quad 192 8 48 48 fill=#ececf0ff
 bitmap 192 20 48 24 tile=65,0 48x24
 layer clip=8 64 40 40
-path 8 64 39 39 #d2d2d7ff triangles=120
+quad 9 65 38 38 border=#d2d2d7ff/2 radius=19
 quad 8 94 40 10 fill=#366ffbff radius=4
 text 17 76 22 16 #6e6e73ff size=11 "0.25"
 end layer
@@ -125,7 +125,7 @@ bitmap 136 8 48 48 tile=49,33 48x48 grayscale
 quad 192 8 48 48 fill=#ececf0ff
 bitmap 192 20 48 24 tile=65,0 48x24
 layer clip=8 64 40 40
-path 8 64 39 39 #d2d2d7ff triangles=120
+quad 9 65 38 38 border=#d2d2d7ff/2 radius=19
 quad 8 64 40 40 fill=#366ffbff radius=4
 text 20 76 16 16 #6e6e73ff size=11 "1.0"
 end layer
