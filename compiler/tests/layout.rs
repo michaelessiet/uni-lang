@@ -22,7 +22,8 @@
 //!
 //! - `yoga_fixtures`: Yoga's own generated conformance tests, converted by
 //!   `layout/convert_yoga_tests.py` into `layout/yoga_fixtures.txt` with their expected frames,
-//!   and the hand-written `layout/cases.txt`, whose frames Yoga gave. These need no Yoga.
+//!   and the hand-written `layout/cases.txt`, whose frames Yoga gave; and `layout/own_cases.txt`,
+//!   where `layout` differs from Yoga on purpose. These need no Yoga.
 //! - `relayout_matches_fresh_layout`: random trees laid out, changed and laid out again, which
 //!   must give the frames of the changed tree laid out afresh: the caches keep nothing stale.
 //! - `yoga_differential`: random trees laid out by both, frame by frame. It needs a Yoga source
@@ -167,12 +168,15 @@ fn case_text(input: &str, name: &str) -> String {
 
 const FIXTURES: [&str; 2] = ["compiler/tests/layout/yoga_fixtures.txt", "compiler/tests/layout/cases.txt"];
 
+/// Not given to Yoga, which lays these out otherwise.
+const OWN: &str = "compiler/tests/layout/own_cases.txt";
+
 #[test]
 fn yoga_fixtures() {
     let exe = uni_driver();
     let mut failures = vec![];
     let mut checked = 0;
-    for file in FIXTURES {
+    for file in FIXTURES.into_iter().chain([OWN]) {
         let input = std::fs::read_to_string(root().join(file)).unwrap();
         let got = run(&exe, &input);
         for (name, frames) in expected(&input) {
