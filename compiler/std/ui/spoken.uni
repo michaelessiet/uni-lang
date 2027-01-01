@@ -1,0 +1,206 @@
+// ---- What VoiceOver goes through on an iPhone: the accessibility tree (access.uni) as the flat
+// row of elements UIKit wants, in the order they are read. What only holds others is left out, a
+// dialog, a sheet or a menu that is open leaves out what is behind it, and what is scrolled out of
+// sight stays in the row, at the edge it is past, so that a swipe goes on to it.
+
+/// An element VoiceOver stops at.
+struct Spoken {
+    path: String = ""
+    role: Role = Text
+    label: String = ""
+    value: String = ""
+    /// Where it can be touched, in the window.
+    frame: Rect = Rect {}
+    /// Scrolled out of sight.
+    beyond: bool = false
+    states: List<String> = []
+    actions: List<String> = []
+
+    fn is(self, state: str): bool {
+        return self.states.iter().any((s) => s == state)
+    }
+
+    fn can(self, action: str): bool {
+        return self.actions.iter().any((s) => s == action)
+    }
+}
+
+/// Everything VoiceOver stops at, in order.
+fn spoken(rt: Runtime): List<Spoken> {
+    const tree = access_tree(rt)
+    var out: List<Spoken> = []
+    const all = Rect { x: 0, y: 0, width: rt.width, height: rt.height }
+    if const top = covering(tree) {
+        speak(top, all, mut out)
+    } else {
+        for a in tree {
+            speak(a, all, mut out)
+        }
+    }
+    return out
+}
+
+/// The dialog or the open menu that is over everything else: the last, as the last is on top.
+fn covering(nodes: [AccessNode]): AccessNode? {
+    var i = nodes.len - 1
+    while i >= 0 {
+        if const inside = covering(nodes[i].children) {
+            return inside
+        }
+        if nodes[i].role == Dialog || nodes[i].role == Menu {
+            return nodes[i].copy()
+        }
+        i -= 1
+    }
+    return None
+}
+
+fn speak(a: AccessNode, within: Rect, mut out: List<Spoken>) {
+    const holds = match a.role {
+        Group | Window | Dialog | Menu | List | ScrollView | TabList | RadioGroup => true
+        _ => false
+    }
+    const clip = if a.role == List || a.role == ScrollView { both_in(within, a.frame) } else { within }
+    const from = out.len
+    if !holds && (a.label.len > 0 || a.value.len > 0 || a.actions.len > 0) {
+        out.push(spoken_one(a, within))
+    }
+    for c in a.children {
+        speak(c, clip, mut out)
+    }
+    // A picture drawn by hand, say, with a name and nothing in it that is read.
+    if a.role == Group && a.label.len > 0 && out.len == from {
+        out.push(spoken_one(a, within))
+    }
+}
+
+fn spoken_one(a: AccessNode, within: Rect): Spoken {
+    var s = Spoken { path: a.path.copy(), role: a.role, label: a.label.copy(), value: a.value.copy(), states: a.states.copy(), actions: a.actions.copy() }
+    if a.role == TextField || a.role == TextArea {
+        // An empty field says what belongs in it, as UIKit's do.
+        for x in a.states {
+            if s.value.len == 0 && x.starts_with("placeholder \"") {
+                s.value = x[13..x.len - 1].copy()
+            }
+        }
+    }
+    s.frame = both_in(a.frame, within)
+    if s.frame.width <= 0 || s.frame.height <= 0 {
+        s.beyond = true
+        // VoiceOver passes over what has no size.
+        s.frame = Rect {
+            x: math.max(within.x, math.min(a.frame.x, within.x + within.width - 1)),
+            y: if a.frame.y < within.y { within.y } else { within.y + within.height - 1 },
+            width: math.max(1.0, math.min(a.frame.width, within.width)),
+            height: 1,
+        }
+    }
+    return s
+}
+
+/// The row as text, an element a line, for tests.
+fn spoken_text(all: [Spoken]): String {
+    var out: String = ""
+    for s in all {
+        out.push(s.label)
+        out.push(", {role_name(s.role)}")
+        if s.value.len > 0 {
+            out.push(" = {s.value.replace("\n", "\\n")}")
+        }
+        for state in ["checked", "unchecked", "selected", "disabled", "expanded", "secure"] {
+            if s.is(state) {
+                out.push(", {state}")
+            }
+        }
+        if s.beyond {
+            out.push(", out of sight")
+        }
+        out.push("\n")
+    }
+    return out
+}
+
+/// Scrolls what is around an element as little as brings it into sight. Whether anything moved.
+fn speak_into_view(mut rt: Runtime, path: str): bool {
+    const n = find(rt.tree, path) ?? return false
+    const f = n.frame
+    return bring_into_view(mut rt, path, f)
+}
+
+/// Scrolls by nearly a page, as three fingers do with VoiceOver: the innermost scroll view or
+/// list around the element at `path`, or else the tallest. Whether anything moved.
+fn speak_scroll(mut rt: Runtime, path: str, down: bool): bool {
+    var around: List<(String, Rect)> = []
+    _ = scrolls_to(rt.tree, path, true, mut around)
+    if around.len == 0 {
+        const k = tallest_scroll(rt, rt.tree, None) ?? return false
+        around.push(k)
+    }
+    var k = around.len - 1
+    while k >= 0 {
+        const (at, frame) = around[k]
+        const page = math.max(frame.height * 0.9, 1.0)
+        if scroll_by(mut rt, at, if down { page } else { -page }) {
+            return true
+        }
+        k -= 1
+    }
+    return false
+}
+
+fn tallest_scroll(rt: Runtime, n: Node, best: (String, Rect)?): (String, Rect)? {
+    var most = best.copy()
+    if (n.kind == Scroll || n.kind == List) && (rt.scroll_max.get(n.path) ?? 0.0) > 0 {
+        const was = if const b = most { b.1.height } else { 0.0 }
+        if n.frame.height > was {
+            most = Some((n.path.copy(), n.frame))
+        }
+    }
+    for c in n.children {
+        most = tallest_scroll(rt, c, most)
+    }
+    return most
+}
+
+/// Two fingers drawn as a Z: away with what is on top, or what Escape does.
+fn speak_escape(mut rt: Runtime) {
+    if const top = covering(access_tree(rt)) {
+        if top.actions.iter().any((a) => a == "dismiss") {
+            if const n = find(rt.tree, top.path) {
+                perform_action(mut rt, n, "dismiss")
+                return
+            }
+        }
+    }
+    rt.key("escape")
+}
+
+/// Does what VoiceOver asks of an element by its path: `press` also puts the focus in a field.
+/// Whether it could.
+fn speak_perform(mut rt: Runtime, path: str, action: str): bool {
+    for s in spoken(rt) {
+        if s.path != path {
+            continue
+        }
+        const does = if action == "press" && !s.can("press") && s.can("focus") { "focus" } else { action }
+        if !s.can(does) || s.is("disabled") {
+            return false
+        }
+        const n = find(rt.tree, path) ?? return false
+        perform_action(mut rt, n, does)
+        return true
+    }
+    return false
+}
+
+/// The part of `a` inside `b`, with no width or height when they do not meet.
+fn both_in(a: Rect, b: Rect): Rect {
+    const x = math.max(a.x, b.x)
+    const y = math.max(a.y, b.y)
+    return Rect {
+        x: x,
+        y: y,
+        width: math.max(0.0, math.min(a.x + a.width, b.x + b.width) - x),
+        height: math.max(0.0, math.min(a.y + a.height, b.y + b.height) - y),
+    }
+}

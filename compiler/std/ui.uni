@@ -9930,6 +9930,42 @@ pub struct Tester<C> {
         expect_same("accessibility tree", self.accessibility(), want)
     }
 
+    /// What VoiceOver stops at on an iPhone, in order, one a line: its label, its role, its value
+    /// and states, and whether it is scrolled out of sight.
+    pub fn spoken(self): String {
+        return spoken_text(spoken(self.rt))
+    }
+
+    /// VoiceOver on an iPhone comes to the element with this label, which comes into sight; `do`
+    /// is then what the person asks of it: `"press"`, `"increment"`, `"decrement"`, a page with
+    /// three fingers (`"page down"`, `"page up"`), or `"escape"` with two. Whether it was done.
+    pub fn voice_over(mut self, label: str, do: str = ""): bool {
+        var path: String = ""
+        for s in spoken(self.rt) {
+            if s.label == label {
+                path = s.path.copy()
+                break
+            }
+        }
+        if path.len == 0 && label.len > 0 {
+            panic("`voice_over` found nothing called \"{label}\"; what is read is:\n{self.spoken()}")
+        }
+        var done = speak_into_view(mut self.rt, path)
+        self.frame()
+        match do {
+            "" => {}
+            "escape" => {
+                speak_escape(mut self.rt)
+                done = true
+            }
+            "page down" => done = speak_scroll(mut self.rt, path, true)
+            "page up" => done = speak_scroll(mut self.rt, path, false)
+            _ => done = speak_perform(mut self.rt, path, do)
+        }
+        self.frame()
+        return done
+    }
+
     /// Asks an element to do what a screen reader would: `"press"`, `"focus"`,
     /// `"increment"`, `"decrement"` or `"dismiss"`.
     pub fn perform(mut self, action: str, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {

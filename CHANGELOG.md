@@ -15,6 +15,8 @@ A pull request that a program could notice adds a line under "Unreleased".
   and can take the wheel and a trackpad's two fingers itself (`.on_wheel`), told where it is and
   whether Command is held: a board or a map that is moved and zoomed, made of ordinary views. A
   `ui.Pinch` says where its view is.
+- VoiceOver reads and works a `ui` window on an iPhone, and Xcode's UI tests find its elements.
+  `Tester.spoken()` and `Tester.voice_over(label, do:)` test what it stops at.
 - A `ui` `Text` of code takes the theme's colours for its pieces with `.highlighted(pieces)`, as an
   editor's text does from a highlighter, for far less than a `Span` for each piece.
 - An iOS app has the `icon` of `[app]`, and `info` under `[app.ios]` adds keys to its

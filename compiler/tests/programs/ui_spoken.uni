@@ -1,0 +1,81 @@
+// uni: test
+// What VoiceOver goes through on an iPhone: the elements in a row, without what only holds others;
+// what a dialog or a menu covers left out; what is scrolled out of sight still there, and brought
+// into sight when it is come to; and what can be asked of each.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state sound: bool = false
+    @state loud: f64 = 5
+    @state name: String = ""
+    @state pressed: i64 = 0
+    @state asks: bool = false
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 300, height: 260) {
+            Column(grow: 1, padding: 10, gap: 6) {
+                Text("Settings", heading: 1)
+                Row(gap: 4) {
+                    Icon(Check, "").accessibility(hidden: true)
+                    Text("Saved")
+                }
+                Switch(self.sound, label: "Sound", on_toggle: (mut me) => me.sound = !me.sound)
+                Slider(self.loud, min: 0, max: 10, step: 1, label: "Loudness", on_change: (mut me, v) => me.loud = v)
+                TextField(self.name, label: "Name", placeholder: "First and last", on_change: (mut me, t) => me.name = t)
+                Scroll(height: 80) {
+                    for k in 0..12 {
+                        Pressable(on_click: (mut me) => me.pressed = k, height: 30) {
+                            Text("Row {k}")
+                        }
+                    }
+                }
+                Button("Delete", on_click: (mut me) => me.asks = true, disabled: self.pressed == 0)
+            }
+            if self.asks {
+                Dialog("Delete it?", on_dismiss: (mut me) => me.asks = false) {
+                    Text("It can't be brought back.")
+                    Button("Keep", on_click: (mut me) => me.asks = false)
+                }
+            }
+        }
+    }
+}
+
+test "the row of what is read" {
+    var app = ui.testing.start(Page {})
+    print(app.spoken())
+}
+
+test "what is out of sight is come to, and pressed" {
+    var app = ui.testing.start(Page {})
+    assert app.scroll_offset(role: ScrollView) == 0
+    assert app.voice_over("Row 9")
+    assert app.scroll_offset(role: ScrollView) > 150
+    assert app.voice_over("Row 9", do: "press")
+    assert app.root.pressed == 9
+    const at = app.scroll_offset(role: ScrollView)
+    assert app.voice_over("Row 9", do: "page up")
+    assert app.scroll_offset(role: ScrollView) < at - 60
+    assert !app.voice_over("Settings", do: "press")
+}
+
+test "a switch, a slider and a field" {
+    var app = ui.testing.start(Page {})
+    assert app.voice_over("Sound", do: "press")
+    assert app.root.sound
+    assert app.voice_over("Loudness", do: "increment")
+    assert app.root.loud == 6
+    assert !app.voice_over("Delete", do: "press")
+    assert app.voice_over("Name", do: "press")
+    app.enter_text("Ana")
+    assert app.root.name == "Ana"
+}
+
+test "a dialog is all there is while it is open" {
+    var app = ui.testing.start(Page { pressed: 1 })
+    assert app.voice_over("Delete", do: "press")
+    print(app.spoken())
+    assert app.voice_over("", do: "escape")
+    assert !app.root.asks
+}
