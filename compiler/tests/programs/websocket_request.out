@@ -1,4 +1,8 @@
-Ok(Some(hello, ada))
+Ok(Some(hello, ada from nowhere, with uni))
 Ok(Some(echo: hi))
 Ok(None)
 true
+Ok(Some(hello, eve from https://example.com, with a phone))
+the header `sec-websocket-key` belongs to the WebSocket's handshake
+the value of the header `x-note` holds a line break
+`not a name` cannot be a header name

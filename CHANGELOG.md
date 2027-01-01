@@ -19,6 +19,8 @@ A pull request that a program could notice adds a line under "Unreleased".
   editor's text does from a highlighter, for far less than a `Span` for each piece.
 - An iOS app has the `icon` of `[app]`, and `info` under `[app.ios]` adds keys to its
   `Info.plist`, such as why it wants the camera.
+- `http.websocket(url, headers:)` sends headers of the program's own with the handshake, such as
+  the `origin` some servers ask for.
 
 ## 0.2.0
 

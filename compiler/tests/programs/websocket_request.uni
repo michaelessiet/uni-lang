@@ -1,10 +1,12 @@
 // A WebSocket handler that reads the request that asked for the upgrade, and middleware that
-// refuses an upgrade before the handshake. The server listens on 127.0.0.1 alone.
+// refuses an upgrade before the handshake, and headers of the client's own on that request, which
+// a server may go by. The server listens on 127.0.0.1 alone.
 import http
 
 async fn greet(req: http.Request, ws: http.WebSocket) {
     const name = req.query("name") ?? "nobody".copy()
-    const w = await ws.send("hello, {name}")
+    const from = req.header("origin") ?? "nowhere".copy()
+    const w = await ws.send("hello, {name} from {from}, with {req.header("user-agent") ?? "nothing"}")
     match await ws.receive() {
         Ok(Some(Text(t))) => {
             const e = await ws.send("echo: {t}")
@@ -36,6 +38,19 @@ async fn main(): Result<void> {
     match await http.websocket("{base}/ws?name=mallory") {
         Ok(_) => print("unexpected: the upgrade was accepted")
         Err(e) => print(e.message.contains("401"))
+    }
+    var mine = Map<String, String>.new()
+    mine["Origin"] = "https://example.com"
+    mine["user-agent"] = "a phone"
+    const from = await http.websocket("{base}/ws?name=eve", headers: mine)?
+    print(await from.receive())
+    for (name, value) in [("sec-websocket-key", "mine"), ("x-note", "two\r\nlines"), ("not a name", "x")] {
+        var bad = Map<String, String>.new()
+        bad[name.copy()] = value.copy()
+        match await http.websocket("{base}/ws", headers: bad) {
+            Ok(_) => print("unexpected: {name} was sent")
+            Err(e) => print(e.message)
+        }
     }
     server.stop()
     await running?
