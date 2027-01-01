@@ -1,0 +1,55 @@
+// uni: test
+// The person reads larger than usual: the system says by how much, and every text of a window that
+// takes it is set that much larger, its controls' too, and what holds it grows.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state scale: f64 = 1
+    @state words: String = "one"
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 300, height: 400, text_scale: self.scale, on_system: (mut me, s) => me.scale = if s.text_scale > 2 { 2 } else { s.text_scale }) {
+            Column(padding: 10, gap: 4, align: Start) {
+                Text("Plain")
+                Text("Large", size: 20)
+                Text("Some words that are long enough to go on over another line when they are large", size: 10)
+                Button("Press", on_click: (mut me) => me.words = "two")
+                TextArea(self.words, label: "Words", on_change: (mut me, t) => me.words = t, rows: 5, min_rows: 1, width: 200)
+            }
+        }
+    }
+}
+
+fn tall(app: ui.Tester<Page>, text: str): f64 {
+    return app.frame_of(text: text).height
+}
+
+test "every text grows with what the person set" {
+    var app = ui.testing.start(Page {})
+    assert app.root.scale == 1
+    const plain = tall(app, "Plain")
+    const large = tall(app, "Large")
+    const long = app.frame_of(role: Text, text: "Some words that are long enough to go on over another line when they are large")
+    const area = app.frame_of(role: TextArea)
+    app.set_text_scale(1.5)
+    assert app.root.scale == 1.5
+    assert tall(app, "Plain") > plain * 1.4 && tall(app, "Plain") < plain * 1.6
+    assert tall(app, "Large") > large * 1.4
+    // It takes another line too.
+    assert app.frame_of(role: Text, text: "Some words that are long enough to go on over another line when they are large").height > long.height * 2
+    assert app.frame_of(role: TextArea).height > area.height + 5
+    app.set_text_scale(1)
+    assert tall(app, "Plain") == plain
+    assert app.frame_of(role: TextArea).height == area.height
+}
+
+test "a window takes as much of it as it has room for" {
+    var app = ui.testing.start(Page {})
+    const plain = tall(app, "Plain")
+    app.set_text_scale(3.1)
+    assert app.root.scale == 2
+    assert tall(app, "Plain") < plain * 2.2
+    app.click(label: "Press")
+    assert app.root.words == "two"
+}
