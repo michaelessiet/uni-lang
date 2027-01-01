@@ -1426,10 +1426,12 @@ pub struct View<S> {
     /// A button showing `label`, which runs `on_click` when clicked, or when Enter or Space is
     /// pressed while it has the focus. `style` is its look (`Primary` for the main action of a
     /// task, `Secondary`, `Ghost`, `Outline`, `Danger`); `size` its size; `icon` a symbol
-    /// before its label. A disabled button shows its label muted and takes no input.
-    pub fn Button(label: str, own on_click: fn(mut S), style: ButtonStyle = Secondary, size: ButtonSize = Medium, icon: Symbol? = None, disabled: bool = false, focused: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+    /// before its label. `label_size` sets its label in a size of its own, where the program's
+    /// text has a scale none of the three is on. A disabled button shows its label muted and takes no input.
+    pub fn Button(label: str, own on_click: fn(mut S), style: ButtonStyle = Secondary, size: ButtonSize = Medium, icon: Symbol? = None, disabled: bool = false, focused: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, label_size: f64? = None, key: i64? = None): View<S> {
         const pad = button_padding(size)
         var st = boxed(padding, padding_x ?? pad.0, padding_y ?? pad.1, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
+        st.size = label_size
         st.button = style
         st.disabled = disabled
         st.size_variant = size
@@ -1512,10 +1514,11 @@ pub struct View<S> {
     }
 
     /// A button that opens a menu of its children (`MenuItem`s and `Divider`s) below it. One of
-    /// an `icon` alone is named by `name` for assistive technology.
-    pub fn MenuButton(label: str, style: ButtonStyle = Secondary, size: ButtonSize = Medium, icon: Symbol? = None, disabled: bool = false, key: i64? = None, name: str = "", own children: List<View<S>> = []): View<S> {
+    /// an `icon` alone is named by `name` for assistive technology. `label_size` is as `Button`'s.
+    pub fn MenuButton(label: str, style: ButtonStyle = Secondary, size: ButtonSize = Medium, icon: Symbol? = None, disabled: bool = false, label_size: f64? = None, key: i64? = None, name: str = "", own children: List<View<S>> = []): View<S> {
         const pad = button_padding(size)
         var st = boxed(0, pad.0, pad.1, None, None, None, None, None, None, 0, None, None, -1, 1)
+        st.size = label_size
         st.button = style
         st.disabled = disabled
         st.size_variant = size
@@ -1562,9 +1565,11 @@ pub struct View<S> {
     /// A text field, controlled: it shows `value`, and each edit calls `on_change` with the new
     /// text, which the handler usually stores. Enter calls `on_submit`; leaving it, `on_blur`.
     /// `icon` is a symbol before the text, as a search field has; `bordered: false` draws no box,
-    /// for a field on a surface of its own, such as a palette's search field.
-    pub fn TextField(value: str, own on_change: fn(mut S, own String), label: str = "", placeholder: str = "", kind: FieldKind = Plain, icon: Symbol? = None, bordered: bool = true, own on_submit: fn(mut S)? = None, own on_blur: fn(mut S)? = None, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+    /// for a field on a surface of its own, such as a palette's search field. `size` is the size of
+    /// its text, 14 when not given.
+    pub fn TextField(value: str, own on_change: fn(mut S, own String), label: str = "", placeholder: str = "", kind: FieldKind = Plain, icon: Symbol? = None, bordered: bool = true, own on_submit: fn(mut S)? = None, own on_blur: fn(mut S)? = None, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, size: f64? = None, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
+        st.size = size
         st.field = kind
         st.bordered = bordered
         if const symbol = icon {
@@ -1582,9 +1587,11 @@ pub struct View<S> {
     /// line and Cmd-Enter (or Ctrl-Enter) calls `on_submit`. It wraps its text at its width.
     /// With `min_rows`, it is as tall as its text wrapped at its width, from `min_rows` lines to
     /// `rows`, as a chat's message box is; with `enter_sends`, Enter calls `on_submit` and
-    /// Shift-Enter starts a new line. `bordered: false` draws no box, as `TextField`'s.
-    pub fn TextArea(value: str, own on_change: fn(mut S, own String), label: str = "", placeholder: str = "", rows: i64 = 3, min_rows: i64 = 0, enter_sends: bool = false, bordered: bool = true, own on_submit: fn(mut S)? = None, own on_blur: fn(mut S)? = None, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+    /// Shift-Enter starts a new line. `bordered: false` draws no box, as `TextField`'s, and `size`
+    /// is its text's.
+    pub fn TextArea(value: str, own on_change: fn(mut S, own String), label: str = "", placeholder: str = "", rows: i64 = 3, min_rows: i64 = 0, enter_sends: bool = false, bordered: bool = true, own on_submit: fn(mut S)? = None, own on_blur: fn(mut S)? = None, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, size: f64? = None, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
+        st.size = size
         st.autofocus = autofocus
         st.focus_when = focused
         st.disabled = disabled
@@ -3447,9 +3454,9 @@ fn area_spec(n: Node, mut texts: TextSystem): TextSpec {
     if shown.len == 0 || shown.ends_with("\n") {
         shown.push("Ag")
     }
-    const style = text.Style { size: 14, weight: 400 }
+    const style = text.Style { size: font_size(n), weight: 400 }
     const options = text.Options { wrap: true, scale: texts.scale }
-    return TextSpec { text: shown.copy(), spans: [text.Span { start: 0, end: shown.len, style: style }], options: options, rows_min: n.style.min_rows, rows_max: n.style.rows, line_height: texts.line("Ag", 14, 400).height }
+    return TextSpec { text: shown.copy(), spans: [text.Span { start: 0, end: shown.len, style: style }], options: options, rows_min: n.style.min_rows, rows_max: n.style.rows, line_height: texts.line("Ag", font_size(n), 400).height }
 }
 
 /// The colour of span `span` of a text element.
@@ -3710,7 +3717,7 @@ fn box_style(n: Node, stack: Align?): layout.Style {
 fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
     return match n.kind {
         Button | MenuButton => {
-            const t = texts.line(n.text, button_label_size(n.style.size_variant), 400)
+            const t = texts.line(n.text, label_size(n), 400)
             var w = t.width
             if n.style.symbol != None {
                 w += if n.text.len > 0 { 22.0 } else { 16.0 }
@@ -3723,11 +3730,11 @@ fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
             layout.Size { width: w, height: math.max(16.0, texts.line(n.text, 14, 400).height) }
         }
         TextField => {
-            const shown = texts.line(field_shown(n), 14, 400)
+            const shown = texts.line(field_shown(n), font_size(n), 400)
             layout.Size { width: math.max(144.0, shown.width), height: shown.height }
         }
         TextArea | Editor => {
-            const line = texts.line("Ag", 14, 400)
+            const line = texts.line("Ag", if n.kind == Editor { 14.0 } else { font_size(n) }, 400)
             layout.Size { width: 144, height: line.height * n.style.rows as f64 }
         }
         Terminal => {
@@ -3780,6 +3787,11 @@ fn button_label_size(size: ButtonSize): f64 {
         Medium => 14.0
         Large => 16.0
     }
+}
+
+/// The size of an element's label: the one it was given, or its button's.
+fn label_size(n: Node): f64 {
+    return n.style.size ?? button_label_size(n.style.size_variant)
 }
 
 /// How far a button's label is from its edges, by its size.
@@ -5831,13 +5843,13 @@ struct Runtime {
         const inner_x = n.frame.x + n.style.padding_left
         const inner_w = n.frame.width - n.style.padding_left - n.style.padding_right
         if n.kind == TextArea {
-            const l = self.texts.setter.layout(shown, text.Style { size: 14, weight: 400 }, text.Options { width: math.max(1.0, inner_w), wrap: true, scale: self.texts.scale })
+            const l = self.texts.setter.layout(shown, text.Style { size: font_size(n), weight: 400 }, text.Options { width: math.max(1.0, inner_w), wrap: true, scale: self.texts.scale })
             const y = n.frame.y + n.style.padding_top - st.scroll
             return FieldView { layout: l, x: snap(inner_x), y: snap(y), placeholder: empty }
         }
         // A placeholder longer than the field ends with an ellipsis rather than being clipped
         // mid-word; typed text scrolls instead.
-        const l = if empty && inner_w > 1.0 { self.texts.setter.layout(shown, text.Style { size: 14, weight: 400 }, text.Options { width: Some(inner_w), wrap: false, scale: self.texts.scale }) } else { self.texts.line(shown, 14, 400) }
+        const l = if empty && inner_w > 1.0 { self.texts.setter.layout(shown, text.Style { size: font_size(n), weight: 400 }, text.Options { width: Some(inner_w), wrap: false, scale: self.texts.scale }) } else { self.texts.line(shown, font_size(n), 400) }
         var x = inner_x - st.scroll
         // Right-to-left text starts at the right.
         if l.lines[0].rtl && l.width < inner_w {
@@ -7626,7 +7638,7 @@ fn button_colors(t: Theme, style: ButtonStyle): (Rgba?, Rgba, Rgba?) {
 /// A label, an icon before it, and a chevron after it, centred in a button.
 fn paint_button_content(mut rt: Runtime, n: Node, color: Rgba, chevron: bool, mut scene: Scene) {
     const r = n.frame
-    const l = rt.texts.line(n.text, button_label_size(n.style.size_variant), 400)
+    const l = rt.texts.line(n.text, label_size(n), 400)
     var w = l.width
     const icon = n.style.symbol != None
     if icon {

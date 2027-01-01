@@ -1,0 +1,55 @@
+// uni: test
+// Fields and buttons whose text is in a size of its own: they are as tall and wide as that text
+// needs, a text area grows by its own lines, and the caret stands where its letters are.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state words: String = ""
+
+    fn view(self): ui.View<Page> {
+        return Column(gap: 8, padding: 8, width: 400) {
+            TextField("same", label: "usual", on_change: (mut me, t) => me.words = t)
+            TextField("same", label: "large", size: 20, on_change: (mut me, t) => me.words = t)
+            TextArea(self.words, label: "area", size: 20, rows: 4, min_rows: 1, on_change: (mut me, t) => me.words = t)
+            Row(gap: 8, align: Start) {
+                Button("Open", on_click: (mut me) => me.words = "", size: Small)
+                Button("Open", on_click: (mut me) => me.words = "", size: Small, label_size: 15, key: 2)
+                MenuButton("Model", size: Small, key: 3) {
+                    MenuItem("One", on_click: (mut me) => me.words = "")
+                }
+                MenuButton("Model", size: Small, label_size: 15, key: 4) {
+                    MenuItem("One", on_click: (mut me) => me.words = "")
+                }
+            }
+        }
+    }
+}
+
+test "a field is as tall as its own text, and a text area grows by its own lines" {
+    var t = ui.testing.start(Page {}, width: 420, height: 400)
+    assert t.frame_of(label: "large").height > t.frame_of(label: "usual").height + 5
+    const one = t.frame_of(label: "area").height
+    t.type_text(label: "area", text: "a\nb\nc")
+    const three = t.frame_of(label: "area").height
+    // Two lines more, of text set in 20.
+    assert three - one > 2 * 22 && three - one < 2 * 34
+    assert t.scene().contains("size=20")
+}
+
+test "a click in larger text finds the letter that is there" {
+    var t = ui.testing.start(Page {}, width: 420, height: 400)
+    t.type_text(label: "area", text: "mmmmmmmmmm")
+    const at = t.frame_of(label: "area")
+    // Five letters of 20 in, which is past the seventh of the usual 14.
+    t.click_at(at.x + 8 + 5 * 18.7, at.y + at.height / 2)
+    t.press("shift-end")
+    t.press("backspace")
+    assert t.root.words.len == 5
+}
+
+test "a label in a size of its own makes its button wider, by its padding no more" {
+    var t = ui.testing.start(Page {}, width: 420, height: 400)
+    assert t.frame_of(key: 2).width > t.frame_of(key: 2).height
+    assert t.frame_of(key: 4).width > t.frame_of(key: 3).width
+}
