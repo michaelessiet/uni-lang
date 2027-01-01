@@ -2372,6 +2372,88 @@ struct Pool {
     }
 }
 
+/// Ends requests from another thread or task while they wait for an answer, as a Stop button does
+/// for a model that is slow to start: give a client a copy (`Client.cut`), and call `now`. What was
+/// sent is then given up at once, its connection closed, and the request fails with an error that
+/// `is_cut` recognizes; so does every request made with it until `renew`. Once a streamed
+/// response's headers have come, it is ended with its own `close`. Copies are the same `Cut`.
+pub struct Cut {
+    state: Mutex<Cutting> = Mutex.new(Cutting {})
+
+    /// Ends what waits now, and what is asked until `renew`.
+    pub fn now(self) {
+        for c in ended(mut self.state.lock()) {
+            c.copy().close()
+        }
+    }
+
+    /// Lets requests be made again.
+    pub fn renew(self) {
+        self.state.lock().over = false
+    }
+
+    /// Whether `now` was called, and `renew` not since.
+    pub fn is_over(self): bool {
+        return self.state.lock().over
+    }
+}
+
+struct Cutting {
+    over: bool = false
+    last: i64 = 0
+    /// The connections of the requests that wait, by a number each.
+    waiting: Map<i64, net.Conn> = Map<i64, net.Conn>.new()
+
+    /// The number `conn` waits under; `None` when it is over already.
+    fn hold(mut self, conn: net.Conn): i64? {
+        if self.over {
+            return None
+        }
+        self.last += 1
+        self.waiting[self.last] = conn.copy()
+        return self.last
+    }
+}
+
+fn ended(mut c: Cutting): List<net.Conn> {
+    c.over = true
+    var all: List<net.Conn> = []
+    for _, conn in c.waiting {
+        all.push(conn.copy())
+    }
+    c.waiting.clear()
+    return all
+}
+
+const WAS_CUT = "the request was ended before its answer came"
+
+/// Whether a request failed because its `Cut` ended it.
+pub fn is_cut(e: Error): bool {
+    return e.message == WAS_CUT
+}
+
+fn over(cut: Cut?): bool {
+    const c = cut ?? return false
+    return c.is_over()
+}
+
+/// Has `cut` end `conn`; the number to let it go by, 0 without a `cut`.
+fn held(cut: Cut?, conn: net.Conn): Result<i64> {
+    const c = cut ?? return 0
+    const n = c.state.lock().hold(conn)
+    if n == None {
+        conn.copy().close()
+        return error(WAS_CUT.copy())
+    }
+    return n ?? 0
+}
+
+fn let_go(cut: Cut?, n: i64) {
+    if const c = cut {
+        _ = c.state.lock().waiting.remove(n)
+    }
+}
+
 /// Makes requests. It keeps connections open for later requests to the same server, follows
 /// redirects, and holds every request to the time and size limits below. The defaults suit
 /// talking to servers on the internet; to change a limit for one request, change a copy of the
@@ -2415,6 +2497,8 @@ pub struct Client {
     pub verify: bool = true
     /// A PEM file of the certificates to trust for `https`, instead of the system's.
     pub ca_file: String = ""
+    /// Ends the client's requests that still wait for their answer, from any thread: see `Cut`.
+    pub cut: Cut? = None
     pool: Mutex<Pool> = Mutex.new(Pool {})
 
     /// A `GET` request, following redirects.
@@ -2471,11 +2555,16 @@ pub struct Client {
         const key = pool_key(u)
         const kept = await self.slot(key, deadline, reuse)?
         defer self.given_back(key)
+        if over(self.cut) {
+            return error(WAS_CUT.copy())
+        }
         const fresh = kept == None
         const conn = match kept {
             Some(c) => c.copy(),
             None => await open(u, proxy, self, deadline)?,
         }
+        const waits = held(self.cut, conn)?
+        defer let_go(self.cut, waits)
         if !fresh && !idempotent(method) && !conn.is_idle() {
             conn.close()
             return Ok(None)
@@ -2526,6 +2615,10 @@ pub struct Client {
                     failed = Some(e.copy())
                 }
             }
+        }
+        if failed != None && over(self.cut) {
+            conn.close()
+            return error(WAS_CUT.copy())
         }
         if failed != None && !fresh && inc.w.buf.len == 0 && !net.is_timeout(failed!) {
             conn.close()
@@ -2622,11 +2715,16 @@ pub struct Client {
         const key = pool_key(u)
         const kept = self.slot_blocking(key, deadline, reuse)?
         defer self.given_back(key)
+        if over(self.cut) {
+            return error(WAS_CUT.copy())
+        }
         const fresh = kept == None
         const conn = match kept {
             Some(c) => c.copy(),
             None => open_blocking(u, proxy, self, deadline)?,
         }
+        const waits = held(self.cut, conn)?
+        defer let_go(self.cut, waits)
         if !fresh && !idempotent(method) && !conn.is_idle() {
             conn.close()
             return Ok(None)
@@ -2677,6 +2775,10 @@ pub struct Client {
                     failed = Some(e.copy())
                 }
             }
+        }
+        if failed != None && over(self.cut) {
+            conn.close()
+            return error(WAS_CUT.copy())
         }
         if failed != None && !fresh && inc.w.buf.len == 0 && !net.is_timeout(failed!) {
             conn.close()
@@ -2886,11 +2988,16 @@ pub struct Client {
     /// Sends a request and reads the response until its headers; `None` when a kept
     /// connection turned out to be closed.
     async fn stream_head(self, method: str, u: Url, proxy: Proxy?, request: [u8], deadline: i64, key: str, kept: net.Conn?): Result<StreamingResponse?> {
+        if over(self.cut) {
+            return error(WAS_CUT.copy())
+        }
         const fresh = kept == None
         const conn = match kept {
             Some(c) => c.copy(),
             None => await open(u, proxy, self, deadline)?,
         }
+        const waits = held(self.cut, conn)?
+        defer let_go(self.cut, waits)
         if !fresh && !idempotent(method) && !conn.is_idle() {
             conn.close()
             return Ok(None)
@@ -2942,6 +3049,10 @@ pub struct Client {
                 }
             }
         }
+        if failed != None && over(self.cut) {
+            conn.close()
+            return error(WAS_CUT.copy())
+        }
         if failed != None && !fresh && inc.w.buf.len == 0 && !net.is_timeout(failed!) {
             conn.close()
             if written && !idempotent(method) {
@@ -2958,11 +3069,16 @@ pub struct Client {
 
     @blocking
     fn stream_head_blocking(self, method: str, u: Url, proxy: Proxy?, request: [u8], deadline: i64, key: str, kept: net.Conn?): Result<StreamingResponse?> {
+        if over(self.cut) {
+            return error(WAS_CUT.copy())
+        }
         const fresh = kept == None
         const conn = match kept {
             Some(c) => c.copy(),
             None => open_blocking(u, proxy, self, deadline)?,
         }
+        const waits = held(self.cut, conn)?
+        defer let_go(self.cut, waits)
         if !fresh && !idempotent(method) && !conn.is_idle() {
             conn.close()
             return Ok(None)
@@ -3013,6 +3129,10 @@ pub struct Client {
                     failed = Some(e.copy())
                 }
             }
+        }
+        if failed != None && over(self.cut) {
+            conn.close()
+            return error(WAS_CUT.copy())
         }
         if failed != None && !fresh && inc.w.buf.len == 0 && !net.is_timeout(failed!) {
             conn.close()

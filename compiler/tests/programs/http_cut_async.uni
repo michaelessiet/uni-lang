@@ -1,0 +1,41 @@
+// `http.Cut` ends an async request that waits for its answer, and one without it goes on.
+import http
+import net
+
+@blocking
+fn serve(l: net.Listener, asked: Channel<bool>) {
+    for _ in 0..3 {
+        const conn = (l.accept_blocking(5000).ok() ?? return).with_timeout(5000)
+        const seen = String.from_utf8_lossy(conn.read_blocking().ok() ?? return)
+        if seen.contains(" /quick ") {
+            _ = conn.write_blocking("HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+            continue
+        }
+        asked.send(true)
+        // Until the client hangs up.
+        _ = conn.read_blocking()
+    }
+}
+
+async fn cut_after(cut: http.Cut, asked: Channel<bool>) {
+    _ = await asked.receive()
+    cut.now()
+}
+
+async fn main() {
+    const l = net.listen("127.0.0.1", 0).ok() ?? panic("no port")
+    const url = "http://127.0.0.1:{l.port}"
+    const asked = Channel<bool>.new()
+    const server = spawn(() => serve(l, asked))
+    const cut = http.Cut {}
+    const c = http.Client { cut: Some(cut.copy()) }
+    for streamed in [true, false] {
+        const other = cut_after(cut, asked)
+        const why = if streamed { (await c.send_streaming("POST", "{url}/slow", Map<String, String>.new(), List<u8>.new())).err() } else { (await c.post("{url}/slow", "")).err() }
+        await other
+        print("streamed {streamed}: {http.is_cut(why ?? panic("it was answered"))}")
+        cut.renew()
+    }
+    print("without one: {((await http.get("{url}/quick")).ok() ?? panic("no answer")).text()}")
+    await server
+}
