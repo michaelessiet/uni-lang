@@ -7,6 +7,13 @@ do about it. The reasons are in [docs/decisions/](docs/decisions/README.md).
 
 A pull request that a program could notice adds a line under "Unreleased".
 
+## Unreleased
+
+### Added
+
+- A `ui` `Text` on one line can be cut short before its last characters, `keeps_end: n`, as a path
+  that keeps its last part whole; `text.Options` has `keep_end` for it.
+
 ## 0.2.0
 
 In testing as 0.2.0-rc.1. This is everything since 0.1.0, and the largest changes are:
