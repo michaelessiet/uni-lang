@@ -1208,6 +1208,8 @@ disabled control is drawn at half strength and takes no input. Checkboxes, switc
 toggle on a click or on Space; a slider moves by a hundredth of its range, or by its `step`,
 for each arrow key, by ten of those for Page Up and Down, and to its ends for Home and End. A
 `Select` and a `MenuButton` open their menu on a click, on Enter, Space or Down.
+A `MenuButton` clicked while a text field, an editor or a terminal has the focus leaves it there,
+as on macOS: what is typed once the menu closes goes on where it was.
 
 ## Focus and keys
 

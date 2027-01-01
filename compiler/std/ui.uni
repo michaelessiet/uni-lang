@@ -6229,7 +6229,7 @@ struct Runtime {
             }
         }
         const target = self.hover.copy()
-        if target.len == 0 || !in_menus(self, target) {
+        if (target.len == 0 || !in_menus(self, target)) && !self.opens_beside_text(target) {
             self.set_focus(focusable_at(self.tree, target))
         }
         self.scroll_target = scroll_at(self.tree, x, y) ?? ""
@@ -6343,6 +6343,16 @@ struct Runtime {
         if v != s.style.value {
             self.run_value(s.owner, s.value_slot, v)
         }
+    }
+
+    /// Whether a click at `path` opens a menu while text is being written: the field keeps the
+    /// keyboard then, as on macOS. A menu's keys go to it while it is open, and once it closes
+    /// what is typed goes where it went before, and Return doesn't open the menu again.
+    fn opens_beside_text(self, path: str): bool {
+        const at = focusable_at(self.tree, path)
+        const n = find(self.tree, at) ?? return false
+        const f = find(self.tree, self.focus) ?? return false
+        return n.kind == MenuButton && (f.kind == TextField || f.kind == TextArea || f.kind == Editor || f.kind == Terminal)
     }
 
     fn set_focus(mut self, path: str) {
