@@ -1,0 +1,3 @@
+ok      pieces are drawn as spans are
+ok      pieces out of order, past the end or inside a character are cut to fit
+2 passed, 0 failed

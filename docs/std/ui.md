@@ -149,6 +149,7 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.on_hover(handler)` | Runs the handler with `true` as the pointer comes over the view and `false` as it leaves; see [below](#hover) |
 | `.shown_on_hover()`, `.hover_group()` | Draws the view only while the pointer is over the view it is in, or over the group around it |
 | `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
+| `.highlighted(pieces)` | A `Text` of code whose pieces (`editor.Highlight`: where each starts and ends, and a capture name such as `keyword`) take the colours the theme gives code, as an editor's text does; it costs far less than a `Span` for each |
 | `.selectable()` | A `Text` or `RichText` whose text can be selected and copied; on a view that holds texts, a press beside them selects from the nearest ([below](#selectable-text)) |
 | `.table()` | A column whose `Row`s are a table's: their cells line up in columns as wide as their widest cell's text; with less room the columns of longer text give up room, wrapping between words, and with less than their longest words take the table keeps that width, so in a `Row(scroll: true)` it scrolls across. Its border is drawn over its rows, which are cut to its corners (`compiler/tests/programs/ui_table.uni`) |
 | `.cursor(shape)` | The pointer's shape over the view, where nothing inside it has one of its own ([below](#the-pointer)) |

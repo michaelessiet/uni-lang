@@ -7,6 +7,13 @@ do about it. The reasons are in [docs/decisions/](docs/decisions/README.md).
 
 A pull request that a program could notice adds a line under "Unreleased".
 
+## Unreleased
+
+### Added
+
+- A `ui` `Text` of code takes the theme's colours for its pieces with `.highlighted(pieces)`, as an
+  editor's text does from a highlighter, for far less than a `Span` for each piece.
+
 ## 0.2.0
 
 In testing as 0.2.0-rc.1. This is everything since 0.1.0, and the largest changes are:

@@ -1,0 +1,43 @@
+// uni: test
+// A text whose pieces have the theme's code colours is drawn as one of a `Span` for each piece is, and is
+// one text to all else.
+@experimental import ui
+@experimental import ui.editor
+@experimental import ui.testing
+
+struct Code implements ui.Component {
+    spans: bool = false
+    own_pieces: List<editor.Highlight> = []
+
+    fn view(self): ui.View<Code> {
+        return Column(padding: 10, align: Start) {
+            if self.spans {
+                RichText(size: 14, mono: true, wrap: false) {
+                    Span("let", code: "keyword")
+                    Span(" é = ")
+                    Span("\"a\"", code: "string")
+                    Span(" end")
+                }
+            } else {
+                Text("let é = \"a\" end", size: 14, mono: true, wrap: false).highlighted(self.own_pieces.copy())
+            }
+        }
+    }
+}
+
+fn piece(start: i64, end: i64, name: str): editor.Highlight {
+    return editor.Highlight { start: start, end: end, name: name.copy() }
+}
+
+test "pieces are drawn as spans are" {
+    var spans = ui.testing.start(Code { spans: true }, width: 300, height: 60)
+    var pieces = ui.testing.start(Code { own_pieces: [piece(0, 3, "keyword"), piece(9, 12, "string")] }, width: 300, height: 60)
+    assert pieces.scene() == spans.scene()
+    assert pieces.frame_of(text: "let é = \"a\" end").width == spans.frame_of(text: "let é = \"a\" end").width
+}
+
+test "pieces out of order, past the end or inside a character are cut to fit" {
+    var plain = ui.testing.start(Code {}, width: 300, height: 60)
+    var t = ui.testing.start(Code { own_pieces: [piece(4, 5, "keyword"), piece(9, 12, "string"), piece(0, 10, "type"), piece(13, 99, "number"), piece(200, 300, "type")] }, width: 300, height: 60)
+    assert t.frame_of(text: "let é = \"a\" end").width == plain.frame_of(text: "let é = \"a\" end").width
+}
