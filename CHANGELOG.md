@@ -7,9 +7,16 @@ do about it. The reasons are in [docs/decisions/](docs/decisions/README.md).
 
 A pull request that a program could notice adds a line under "Unreleased".
 
-## Unreleased
+## 0.2.0
 
-Everything since 0.1.0.
+In testing as 0.2.0-rc.1. This is everything since 0.1.0, and the largest changes are:
+
+- Safe code can no longer keep a view of something that is freed, also behind a lock.
+- An HTTP server goes on when a handler panics, and connecting gives up after 30 seconds.
+- Programs can have code for one system and assets built in, and can be made into macOS and
+  Android apps.
+- Tests can skip their waits, run only for what changed, and say when they could not check
+  something.
 
 ### Breaking changes
 

@@ -4,7 +4,7 @@ This guide installs Uni, runs a first program, sets up a project, and then walks
 the language in short pieces you can paste into a file and run. [SPEC.md](../../SPEC.md) is
 the full reference; this is the short way in.
 
-Uni is experimental (0.1). Expect breaking changes. It runs on Linux and macOS, on x86_64
+Uni is experimental (0.2). Expect breaking changes. It runs on Linux and macOS, on x86_64
 and arm64; on Windows, use WSL.
 
 ## Install
@@ -105,7 +105,7 @@ hello from app
 name = "app"
 version = "0.1.0"
 edition = "2026"
-uni = ">=0.1"
+uni = ">=0.2"
 
 [dependencies]
 ```

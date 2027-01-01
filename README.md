@@ -24,7 +24,7 @@ fn main(): Result<void> {
 
 ## Status
 
-Uni is experimental (0.1). Expect breaking changes: the language, the standard library and
+Uni is experimental (0.2). Expect breaking changes: the language, the standard library and
 the commands may all change before 1.0. [docs/stability.md](docs/stability.md) says what 1.0
 will promise, and the editions, deprecations and experimental markings that keep that
 promise; [docs/decisions/](docs/decisions/README.md) records how the language got where it is.
@@ -34,7 +34,7 @@ runtime has no Windows code. On Windows, use WSL.
 
 | Part | State |
 |---|---|
-| Language specification | [SPEC.md](SPEC.md), version 0.1 draft |
+| Language specification | [SPEC.md](SPEC.md), version 0.2 draft |
 | Guide and standard library reference | [docs/guide/](docs/guide/getting-started.md), [docs/std/](docs/std/README.md) |
 | Example programs with expected output | [examples/](examples/README.md) |
 | Compiler error examples with expected text and JSON | [examples/errors/](examples/errors); all pass |

@@ -2,7 +2,7 @@
   "name": "uni-lang",
   "displayName": "Uni",
   "description": "Uni language support: highlighting, the uni lsp language server, run, test and debug, with code lenses for main and each test.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "uni-lang",
   "engines": {
     "vscode": "^1.85.0"

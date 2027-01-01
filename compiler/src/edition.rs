@@ -49,7 +49,7 @@ impl Edition {
             (Ok(year), Ok(last)) if year > last => Err(format!(
                 "edition \"{}\" is newer than this uni {}, which knows {}; install a newer uni",
                 text,
-                compiler_version(),
+                env!("CARGO_PKG_VERSION"),
                 known.join(", ")
             )),
             _ => Err(format!("unknown edition \"{}\"; the editions are {}", text, known.join(", "))),

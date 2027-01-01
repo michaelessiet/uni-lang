@@ -1,6 +1,6 @@
 # Uni Language Specification
 
-Version 0.1. This file is the single reference for the language. It is
+Version 0.2. This file is the single reference for the language. It is
 kept short enough to be given to a model as context in full. What it promises
 not to change, and how it changes, is in [docs/stability.md](docs/stability.md).
 

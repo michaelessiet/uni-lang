@@ -6,7 +6,7 @@ from pygments.token import (
 )
 
 __all__ = ["UniLexer"]
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 KEYWORDS = (
     "any", "as", "assert", "async", "await", "break", "continue", "defer", "else", "export", "for",

@@ -2,9 +2,10 @@
 //!
 //! Each folder in `compiler/tests/stability/` is a package with a `main.uni` and an
 //! `expected` file: what `uni check` writes to standard error for it, with the repository's
-//! path left out. It must exit with status 1 when `expected` holds an error or a message from
-//! `uni` itself, and 0 otherwise. A folder with a `main.fixed` is also given to `uni fix`,
-//! after which its `main.uni` must read as `main.fixed`, compile, and have no safe fix left.
+//! path left out and the compiler's version written `VERSION`. It must exit with status 1 when
+//! `expected` holds an error or a message from `uni` itself, and 0 otherwise. A folder with a
+//! `main.fixed` is also given to `uni fix`, after which its `main.uni` must read as
+//! `main.fixed`, compile, and have no safe fix left.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -52,6 +53,8 @@ fn stability_packages() {
             got = got.lines().filter(|l| l.starts_with("warning[") || l.starts_with("error[") || l.starts_with("fix: ") || l.starts_with("uni: ")).map(|l| format!("{}\n", l)).collect();
             want = h;
         }
+        // Two messages name this compiler's version, which each release changes.
+        let want = want.replace("uni VERSION", &format!("uni {}", env!("CARGO_PKG_VERSION")));
         let fails = want.starts_with("uni: ") || want.contains("\nuni: ") || want.contains("error[");
         if got != want || out.status.code() != Some(if fails { 1 } else { 0 }) {
             failures.push(format!("{}: exit status {:?}\n--- got\n{}--- want\n{}", name, out.status.code(), got, want));

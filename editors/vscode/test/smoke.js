@@ -118,7 +118,7 @@ test('package.json names files that exist, and the JSON files parse', () => {
     assert.strictEqual(pkg.name, 'uni-lang');
     assert.strictEqual(pkg.displayName, 'Uni');
     assert.strictEqual(pkg.publisher, 'uni-lang');
-    assert.strictEqual(pkg.version, '0.1.0');
+    assert.match(pkg.version, /^\d+\.\d+\.\d+$/); // the marketplace takes no candidates
     assert.ok(pkg.engines.vscode, 'engines.vscode');
     assert.ok(pkg.activationEvents.includes('onLanguage:uni'));
     assert.ok(pkg.activationEvents.includes('workspaceContains:uni.toml'));

@@ -1,6 +1,6 @@
 {
   "name": "ace-mode-uni",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Ace editor mode for Uni",
   "main": "mode-uni.js",
   "files": ["mode-uni.js"],
