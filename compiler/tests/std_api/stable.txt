@@ -49,6 +49,7 @@ field hash.Crc32.castagnoli: pub castagnoli: bool = false
 field http.Client.allow_downgrade: pub allow_downgrade: bool = false
 field http.Client.ca_file: pub ca_file: String = ""
 field http.Client.connect_timeout_ms: pub connect_timeout_ms: i64 = 10000
+field http.Client.cut: pub cut: Cut? = None
 field http.Client.headers: pub headers: Map<String, String> = Map<String, String>.new()
 field http.Client.idle_timeout_ms: pub idle_timeout_ms: i64 = 60000
 field http.Client.keep_alive: pub keep_alive: bool = true
@@ -311,6 +312,7 @@ function http.get: pub async fn get(url: str): Result<Response>
 function http.get_blocking: @blocking pub fn get_blocking(url: str): Result<Response>
 function http.html: pub fn html(status: i64, body: str): Response
 function http.http_date: pub fn http_date(unix_ms: i64): String
+function http.is_cut: pub fn is_cut(e: Error): bool
 function http.is_timeout: pub fn is_timeout(e: Error): bool
 function http.json: pub fn json(status: i64, value: json.Value): Response
 function http.listen: pub fn listen(port: i64, config: Config = Config {}, host: str = ""): Result<Server>
@@ -599,6 +601,9 @@ method http.Client.send: pub async fn send(self, method: str, url: str, headers:
 method http.Client.send_blocking: @blocking pub fn send_blocking(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response>
 method http.Client.send_streaming: pub async fn send_streaming(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<StreamingResponse>
 method http.Client.send_streaming_blocking: @blocking pub fn send_streaming_blocking(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<StreamingResponse>
+method http.Cut.is_over: pub fn is_over(self): bool
+method http.Cut.now: pub fn now(self)
+method http.Cut.renew: pub fn renew(self)
 method http.Event.json: pub fn json(self): Result<json.Value>
 method http.EventDecoder.feed: pub fn feed(mut self, data: [u8])
 method http.EventDecoder.last_id: pub fn last_id(self): String
@@ -1097,6 +1102,7 @@ struct hash.Crc32: pub struct Crc32
 struct hash.Fnv64: pub struct Fnv64
 struct http.Client: pub struct Client
 struct http.Config: pub struct Config
+struct http.Cut: pub struct Cut
 struct http.Event: pub struct Event
 struct http.EventDecoder: pub struct EventDecoder
 struct http.Next: pub struct Next
