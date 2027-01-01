@@ -193,6 +193,10 @@ pub struct System {
     pub increase_contrast: bool = false
     /// The accent colour the person chose, where the platform has one.
     pub accent: Rgba? = None
+    /// How much larger than usual the person wants to read, 1 for the usual size: on an iPhone
+    /// from 0.8 to 3.1, as Text Size in Settings says. Give it, or as much of it as the window
+    /// has room for, to `Window(text_scale:)`.
+    pub text_scale: f64 = 1
 }
 
 /// How small and how large a person can make a window, as its `Window` gave it, and whether
@@ -686,6 +690,8 @@ struct Style {
     unseen: bool = false
     /// A window that floats over every program's (`Window(floating: true)`).
     floating: bool = false
+    /// A window's `text_scale`.
+    text_scale: f64 = 1
     /// How the element shows as the system's glass button (`.glass`), in a window that has
     /// them (`Runtime.native_glass`).
     glass_face: GlassFace? = None
@@ -1180,8 +1186,8 @@ pub struct View<S> {
     /// A floating window takes the keys whenever they went elsewhere while its `focused` is
     /// true, still without activating its program: after its program clicked in the app in
     /// front, say. Its program sets `focused` back to false once `on_active` says it has them.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, floating: bool = false, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, resizable: bool = true, own on_full_screen: fn(mut S, own bool)? = None, own children: List<View<S>> = []): View<S> {
-        var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused, unseen: !shown, floating: floating, limits: WindowLimits { min_width: min_width ?? 120.0, min_height: min_height ?? 80.0, max_width: max_width, max_height: max_height, resizable: resizable } }
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, floating: bool = false, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, resizable: bool = true, own on_full_screen: fn(mut S, own bool)? = None, text_scale: f64 = 1, own children: List<View<S>> = []): View<S> {
+        var style = Style { text_scale: text_scale, width: width, height: height, safe_area: safe_area, focus_when: focused, unseen: !shown, floating: floating, limits: WindowLimits { min_width: min_width ?? 120.0, min_height: min_height ?? 80.0, max_width: max_width, max_height: max_height, resizable: resizable } }
         if const t = theme {
             style.selected = t.dark
         }
@@ -3279,6 +3285,7 @@ fn hand_over(mut from: Runtime, mut to: Runtime) {
     exchange(mut from.accent, mut to.accent)
     exchange(mut from.reduce_transparency, mut to.reduce_transparency)
     exchange(mut from.increase_contrast, mut to.increase_contrast)
+    exchange(mut from.text_scale, mut to.text_scale)
     exchange(mut from.scroll_bars, mut to.scroll_bars)
     exchange(mut from.wins, mut to.wins)
     exchange(mut from.current, mut to.current)
@@ -3480,14 +3487,15 @@ fn on_character(s: str, i: i64): i64 {
     return at
 }
 
-fn text_spec(n: Node, scale: f64): TextSpec {
-    const base = base_style(n)
+fn text_spec(n: Node, scale: f64, larger: f64): TextSpec {
+    var base = base_style(n)
+    base.size *= larger
     var spans: List<text.Span> = []
     if const specs = n.spans {
         for sp in specs {
             var st = base.copy()
             if const size = sp.style.size {
-                st.size = size
+                st.size = size * larger
             }
             if sp.style.weight != None {
                 st.weight = weight_value(sp.style.weight)
@@ -3514,7 +3522,7 @@ fn area_spec(n: Node, mut texts: TextSystem): TextSpec {
     if shown.len == 0 || shown.ends_with("\n") {
         shown.push("Ag")
     }
-    const style = text.Style { size: 14, weight: 400 }
+    const style = text.Style { size: 14 * texts.larger, weight: 400 }
     const options = text.Options { wrap: true, scale: texts.scale }
     return TextSpec { text: shown.copy(), spans: [text.Span { start: 0, end: shown.len, style: style }], options: options, rows_min: n.style.min_rows, rows_max: n.style.rows, line_height: texts.line("Ag", 14, 400).height }
 }
@@ -3560,6 +3568,8 @@ struct TextSystem implements layout.Measure {
     specs: Map<i64, TextSpec> = Map<i64, TextSpec>.new()
     /// Device pixels per logical pixel: baselines are put on the device's pixels.
     scale: f64 = 1
+    /// How much larger than its size every text is set (`Window(text_scale:)`).
+    larger: f64 = 1
     /// The text elements set up to draw at the last paint, by node, until their text
     /// changes.
     painted: Map<i64, Painted> = Map<i64, Painted>.new()
@@ -3631,13 +3641,13 @@ struct TextSystem implements layout.Measure {
 
     /// A line of text, as a label shows it.
     fn line(mut self, s: str, size: f64, weight: i64): shared text.Layout {
-        return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { wrap: false, scale: self.scale })
+        return self.setter.layout(s, text.Style { size: size * self.larger, weight: weight }, text.Options { wrap: false, scale: self.scale })
     }
 
     /// A line of text as a control with `width` for it shows it: cut short with an ellipsis
     /// where it is wider, as a select's chosen option is.
     fn line_in(mut self, s: str, size: f64, weight: i64, width: f64): shared text.Layout {
-        return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { width: Some(math.max(1.0, width)), wrap: false, scale: self.scale })
+        return self.setter.layout(s, text.Style { size: size * self.larger, weight: weight }, text.Options { width: Some(math.max(1.0, width)), wrap: false, scale: self.scale })
     }
 
     /// The monospace faces, read the first time a terminal asks for them.
@@ -3650,7 +3660,7 @@ struct TextSystem implements layout.Measure {
 
     /// A line of text wrapped at `width`, as an editor that wraps shows it.
     fn wrapped(mut self, s: str, size: f64, weight: i64, width: f64): shared text.Layout {
-        return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { width: Some(width), scale: self.scale })
+        return self.setter.layout(s, text.Style { size: size * self.larger, weight: weight }, text.Options { width: Some(width), scale: self.scale })
     }
 }
 
@@ -3910,7 +3920,7 @@ struct Boxes {
         }
         if n.kind == Text || n.kind == RichText || (n.kind == TextArea && n.style.min_rows > 0) {
             // A measured leaf, laid out again when what it shows changes.
-            const spec = if n.kind == TextArea { area_spec(n, mut texts) } else { text_spec(n, texts.scale) }
+            const spec = if n.kind == TextArea { area_spec(n, mut texts) } else { text_spec(n, texts.scale, texts.larger) }
             var changed = true
             if const old = texts.specs.get(id) {
                 changed = old != spec
@@ -3934,7 +3944,7 @@ struct Boxes {
             if in_row && n.style.yields {
                 bs.shrink = 1
                 if n.style.wrap && n.style.min_width == None {
-                    const word = math.min(texts.words.get(id) ?? 0.0, WORD_KEPT * font_size(n))
+                    const word = math.min(texts.words.get(id) ?? 0.0, WORD_KEPT * font_size(n) * texts.larger)
                     kept = Some(word)
                     bs.min_width = Points(word + n.style.padding_left + n.style.padding_right)
                 }
@@ -4060,9 +4070,9 @@ struct Boxes {
                 if texts.specs.contains(k) {
                     const whole = texts.naturals.get(k) ?? 0.0
                     wide = math.ceil(whole) + pad
-                    word = math.ceil(math.min(texts.words.get(k) ?? 0.0, WORD_KEPT * font_size(cell))) + pad
+                    word = math.ceil(math.min(texts.words.get(k) ?? 0.0, WORD_KEPT * font_size(cell) * texts.larger)) + pad
                     // A short cell (a date, an amount, a name) stays on its line.
-                    if whole <= CELL_KEPT * font_size(cell) {
+                    if whole <= CELL_KEPT * font_size(cell) * texts.larger {
                         word = wide
                     }
                 }
@@ -4609,6 +4619,8 @@ struct Runtime {
     accent: Rgba? = None
     reduce_transparency: bool = false
     increase_contrast: bool = false
+    /// How much larger than usual the person wants to read, as the system says.
+    text_scale: f64 = 1
     /// Whether the window is in front and can be seen, as `Window(on_active:)` was last told.
     active: bool = true
     /// Whether the window fills the screen, as `Window(on_full_screen:)` was last told.
@@ -4881,7 +4893,7 @@ struct Runtime {
                 setter.fonts = self.texts.setter.fonts.copy()
             }
         }
-        return Runtime { texts: TextSystem { setter: setter, scale: self.texts.scale } }
+        return Runtime { texts: TextSystem { setter: setter, scale: self.texts.scale, larger: self.texts.larger } }
     }
 
     /// Puts the state of the program's window `i` in place, keeping the one in place until
@@ -5682,7 +5694,7 @@ struct Runtime {
 
     /// The system's settings as they are now.
     fn system(self): System {
-        return System { dark: self.dark, reduce_motion: self.reduce_motion, reduce_transparency: self.reduce_transparency, increase_contrast: self.increase_contrast, accent: self.accent }
+        return System { dark: self.dark, reduce_motion: self.reduce_motion, reduce_transparency: self.reduce_transparency, increase_contrast: self.increase_contrast, accent: self.accent, text_scale: self.text_scale }
     }
 
     /// Gives the window's `on_system` the system's settings, the first time and when one has
@@ -5693,7 +5705,7 @@ struct Runtime {
         }
         const now = self.system()
         if const told = self.system_told {
-            if told.dark == now.dark && told.reduce_motion == now.reduce_motion && told.reduce_transparency == now.reduce_transparency && told.increase_contrast == now.increase_contrast && same_accent(told.accent, now.accent) {
+            if told.dark == now.dark && told.reduce_motion == now.reduce_motion && told.reduce_transparency == now.reduce_transparency && told.increase_contrast == now.increase_contrast && told.text_scale == now.text_scale && same_accent(told.accent, now.accent) {
                 return
             }
         }
@@ -5737,6 +5749,10 @@ struct Runtime {
     fn layout(mut self) {
         self.layouts += 1
         self.theme = self.shown_theme()
+        if self.tree.children.len > 0 && self.tree.children[0].kind == Window {
+            const larger = self.tree.children[0].style.text_scale
+            self.texts.larger = math.max(0.5, math.min(larger, 4.0))
+        }
         if !self.sized && self.tree.children.len > 0 && self.tree.children[0].kind == Window {
             const w = self.tree.children[0].style
             self.width = w.width ?? self.width
@@ -5900,13 +5916,13 @@ struct Runtime {
         const inner_x = n.frame.x + n.style.padding_left
         const inner_w = n.frame.width - n.style.padding_left - n.style.padding_right
         if n.kind == TextArea {
-            const l = self.texts.setter.layout(shown, text.Style { size: 14, weight: 400 }, text.Options { width: math.max(1.0, inner_w), wrap: true, scale: self.texts.scale })
+            const l = self.texts.setter.layout(shown, text.Style { size: 14 * self.texts.larger, weight: 400 }, text.Options { width: math.max(1.0, inner_w), wrap: true, scale: self.texts.scale })
             const y = n.frame.y + n.style.padding_top - st.scroll
             return FieldView { layout: l, x: snap(inner_x), y: snap(y), placeholder: empty }
         }
         // A placeholder longer than the field ends with an ellipsis rather than being clipped
         // mid-word; typed text scrolls instead.
-        const l = if empty && inner_w > 1.0 { self.texts.setter.layout(shown, text.Style { size: 14, weight: 400 }, text.Options { width: Some(inner_w), wrap: false, scale: self.texts.scale }) } else { self.texts.line(shown, 14, 400) }
+        const l = if empty && inner_w > 1.0 { self.texts.setter.layout(shown, text.Style { size: 14 * self.texts.larger, weight: 400 }, text.Options { width: Some(inner_w), wrap: false, scale: self.texts.scale }) } else { self.texts.line(shown, 14, 400) }
         var x = inner_x - st.scroll
         // Right-to-left text starts at the right.
         if l.lines[0].rtl && l.width < inner_w {
@@ -7182,7 +7198,7 @@ fn span_click_at(mut texts: TextSystem, n: Node, x: f64, y: f64): i64 {
     if !has_span_clicks(n) {
         return -1
     }
-    const spec = text_spec(n, texts.scale)
+    const spec = text_spec(n, texts.scale, texts.larger)
     var options = spec.options.copy()
     options.width = n.frame.width - n.style.padding_left - n.style.padding_right
     const l = texts.setter.layout_rich(spec.text, spec.spans, options)
@@ -7847,7 +7863,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                 const inner = r.width - n.style.padding_left - n.style.padding_right
                 const x = r.x + n.style.padding_left
                 const y = r.y + n.style.padding_top
-                const spec = text_spec(n, rt.texts.scale)
+                const spec = text_spec(n, rt.texts.scale, rt.texts.larger)
                 var options = spec.options.copy()
                 options.width = inner
                 const l = rt.texts.setter.layout_rich(spec.text, spec.spans, options)
@@ -9448,6 +9464,12 @@ pub struct Tester<C> {
     /// was, and quiet text nearer the text's own colour.
     pub fn set_increase_contrast(mut self, on: bool) {
         self.rt.increase_contrast = on
+        self.frame()
+    }
+
+    /// The person chose to read larger, or smaller (`System.text_scale`).
+    pub fn set_text_scale(mut self, scale: f64) {
+        self.rt.text_scale = scale
         self.frame()
     }
 

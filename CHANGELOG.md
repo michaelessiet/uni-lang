@@ -11,6 +11,8 @@ A pull request that a program could notice adds a line under "Unreleased".
 
 ### Added
 
+- `ui` knows how large the person reads on an iPhone (`System.text_scale`), and `Window(text_scale:)`
+  sets every text of a window that much larger.
 - A `ui` `Text` of code takes the theme's colours for its pieces with `.highlighted(pieces)`, as an
   editor's text does from a highlighter, for far less than a `Span` for each piece.
 
