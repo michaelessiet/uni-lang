@@ -326,7 +326,7 @@ function http.send_streaming: pub async fn send_streaming(method: str, url: str,
 function http.send_streaming_blocking: @blocking pub fn send_streaming_blocking(method: str, url: str, headers: Map<String, String>, body: [u8]): Result<StreamingResponse>
 function http.stream: pub fn stream(status: i64, content_type: str, chunks: Channel<String>, gone: Channel<bool>? = None): Response
 function http.text: pub fn text(status: i64, body: str): Response
-function http.websocket: pub async fn websocket(url: str, timeout_ms: i64 = 30000): Result<WebSocket>
+function http.websocket: pub async fn websocket(url: str, timeout_ms: i64 = 30000, headers: Map<String, String> = Map<String, String>.new()): Result<WebSocket>
 function json.array: pub fn array(): Value
 function json.boolean: pub fn boolean(b: bool): Value
 function json.int: pub fn int(n: i64): Value
