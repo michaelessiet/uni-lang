@@ -1,0 +1,38 @@
+// uni: test
+// `on_resize` tells the program its window's size, when it opens and when it changes, before
+// anything of the new size is shown: a view leaves out what a narrow window has no room for.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state narrow: bool = false
+    @state told: List<String> = []
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 600, height: 300, on_resize: (mut me, w, h) => me.sized(w, h)) {
+            Row(gap: 8) {
+                Text("Name")
+                if !self.narrow {
+                    Text("where it is kept")
+                }
+            }
+        }
+    }
+
+    fn sized(mut self, width: f64, height: f64) {
+        self.told.push("{width:.0} by {height:.0}")
+        self.narrow = width < 400
+    }
+}
+
+test "a window tells its size as it opens and as it changes, once each" {
+    var app = ui.testing.start(Page {})
+    assert app.root.told == ["600 by 300"]
+    assert app.exists(text: "where it is kept")
+    app.resize(360, 300)
+    assert !app.exists(text: "where it is kept")
+    app.refresh()
+    assert app.root.told == ["600 by 300", "360 by 300"]
+    app.resize(600, 300)
+    assert app.exists(text: "where it is kept")
+}

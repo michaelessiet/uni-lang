@@ -748,6 +748,8 @@ struct Style {
     /// Whether what is in it with `hover_only` shows while the pointer is over it.
     hover_group: bool = false
     hover_only: bool = false
+    /// Where a row scrolls it across, it stays (`.stays_across`).
+    stays_across: bool = false
     /// Tab stops at it once, and the arrow keys move between the controls inside
     /// (`.focus_group()`).
     focus_group: bool = false
@@ -1103,6 +1105,7 @@ pub struct View<S> {
     notice_click: fn(mut S, own String)? = None
     open_urls: fn(mut S, own List<String>)? = None
     system: fn(mut S, own System)? = None
+    window_size: fn(mut S, own f64, own f64)? = None
     /// A native view's: what it shows, and a web view's handlers.
     native: NativeSpec? = None
     loaded: fn(mut S, own String)? = None
@@ -1162,7 +1165,9 @@ pub struct View<S> {
     /// `max_height` are the most, and with `resizable: false` they can't change its size at
     /// all. The window follows them as the view changes: one that is too small for them then
     /// grows, and one too large shrinks. `on_full_screen` is given whether the window fills
-    /// the screen, each time it starts or stops.
+    /// the screen, each time it starts or stops. `on_resize` is given the window's width and
+    /// height when it opens and whenever they change, for a view that leaves things out where
+    /// there is no room for them.
     ///
     /// With `shown: false` the window is never put on the screen: it is there for what it
     /// holds (a menu bar program's `status_items` and `global_keys`, its streams and effects),
@@ -1178,12 +1183,12 @@ pub struct View<S> {
     /// A floating window takes the keys whenever they went elsewhere while its `focused` is
     /// true, still without activating its program: after its program clicked in the app in
     /// front, say. Its program sets `focused` back to false once `on_active` says it has them.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, floating: bool = false, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, resizable: bool = true, own on_full_screen: fn(mut S, own bool)? = None, own children: List<View<S>> = []): View<S> {
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, floating: bool = false, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, resizable: bool = true, own on_full_screen: fn(mut S, own bool)? = None, own on_resize: fn(mut S, own f64, own f64)? = None, own children: List<View<S>> = []): View<S> {
         var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused, unseen: !shown, floating: floating, limits: WindowLimits { min_width: min_width ?? 120.0, min_height: min_height ?? 80.0, max_width: max_width, max_height: max_height, resizable: resizable } }
         if const t = theme {
             style.selected = t.dark
         }
-        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active, close: on_close, window_key: key.copy(), badge: dock_badge.copy(), dock: dock_menu, status: status_items, notice_click: on_notification_click, open_urls: on_open_urls, global_keys: global_keys, system: on_system, full_screen: on_full_screen }
+        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active, close: on_close, window_key: key.copy(), badge: dock_badge.copy(), dock: dock_menu, status: status_items, notice_click: on_notification_click, open_urls: on_open_urls, global_keys: global_keys, system: on_system, full_screen: on_full_screen, window_size: on_resize }
     }
 
     /// A program of several windows: its children are its `Window`s, each open while it is in
@@ -2239,6 +2244,16 @@ pub struct View<S> {
         return v
     }
 
+    /// Keeps this view where it is as the row around it that scrolls across
+    /// (`Row(scroll: true)`) moves the rest: the line numbers beside code, the first column of a
+    /// wide table. What scrolls goes under what comes after it, so the view that stays comes
+    /// after it in a `Stack`, with a background of its own.
+    pub fn stays_across(own self): View<S> {
+        var v = self
+        v.style.stays_across = true
+        return v
+    }
+
     /// The view the pointer is over for the `.shown_on_hover()` views inside it.
     pub fn hover_group(own self): View<S> {
         var v = self
@@ -2471,6 +2486,7 @@ interface Instance {
     fn pan_in(self, slot: i64, own p: Pan)
     fn pinch_in(self, slot: i64, own p: Pinch)
     fn system_in(self, slot: i64, own s: System)
+    fn size_in(self, slot: i64, width: f64, height: f64)
     fn drain(self): bool
     fn listen(self, log: shared mut EventLog)
     fn effect_size(self, slot: i64): i64
@@ -2499,6 +2515,7 @@ struct Table<C> {
     pans: List<fn(mut C, own Pan)> = []
     pinches: List<fn(mut C, own Pinch)> = []
     systems: List<fn(mut C, own System)> = []
+    window_sizes: List<fn(mut C, own f64, own f64)> = []
 }
 
 /// The type-hidden handle of a component: `at` is where the component is, in the box the
@@ -2566,6 +2583,7 @@ struct Inst<C> implements Instance {
         self.table.pans.clear()
         self.table.pinches.clear()
         self.table.systems.clear()
+        self.table.window_sizes.clear()
         var inner = Node {}
         unsafe {
             const view = (self.build)(self.at.*)
@@ -2614,6 +2632,15 @@ struct Inst<C> implements Instance {
         }
         unsafe {
             self.table.systems[slot](mut self.at.*, s)
+        }
+    }
+
+    fn size_in(self, slot: i64, width: f64, height: f64) {
+        if slot >= self.table.window_sizes.len {
+            return
+        }
+        unsafe {
+            self.table.window_sizes[slot](mut self.at.*, width, height)
         }
     }
 
@@ -2873,6 +2900,12 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
             cx.table.systems.push(take(mut v.system)!)
             rt.system_owner = cx.owner.copy()
             rt.system_slot = cx.table.systems.len - 1
+        }
+        rt.size_slot = -1
+        if v.window_size != None {
+            cx.table.window_sizes.push(take(mut v.window_size)!)
+            rt.size_owner = cx.owner.copy()
+            rt.size_slot = cx.table.window_sizes.len - 1
         }
         if v.active != None {
             const h = shared take(mut v.active)!
@@ -4075,7 +4108,7 @@ struct Boxes {
     /// Gives `n` and the nodes under it their frames in the window, `x` and `y` being where the
     /// root of their layout tree is.
     /// The content of a scroll view is moved up by how far it is scrolled (`scroll`).
-    fn place(self, mut n: Node, x: f64, y: f64, scroll: Map<String, f64>, scroll_x: Map<String, f64>) {
+    fn place(self, mut n: Node, x: f64, y: f64, scroll: Map<String, f64>, scroll_x: Map<String, f64>, across: f64 = 0) {
         if const id = self.ids.get(n.path) {
             const f = self.tree.absolute_frame(id)
             n.frame = Rect { x: x + f.x, y: y + f.y, width: f.width, height: f.height }
@@ -4089,7 +4122,13 @@ struct Boxes {
         const dx = if n.style.scroll_x { scroll_x.get(n.path) ?? 0.0 } else { 0.0 }
         for mut c in n.children {
             if !is_layer(c.kind) {
-                self.place(mut c, x - dx, y - dy, scroll, scroll_x)
+                // What stays is moved back by as far as the row around it moved it.
+                const moved = if n.style.scroll_x { dx } else { across }
+                if c.style.stays_across {
+                    self.place(mut c, x - dx + moved, y - dy, scroll, scroll_x)
+                } else {
+                    self.place(mut c, x - dx, y - dy, scroll, scroll_x, across: moved)
+                }
             }
         }
     }
@@ -4574,6 +4613,10 @@ struct Runtime {
     system_owner: String = ""
     system_slot: i64 = -1
     system_told: System? = None
+    /// The window's `on_resize`, and the size it was last told.
+    size_owner: String = ""
+    size_slot: i64 = -1
+    size_told: (f64, f64) = (0, 0)
     /// Whether the view has something that turns for as long as it is shown (a `Spinner`, a
     /// `Canvas(animated: true)`), as the last layout found.
     loops: bool = false
@@ -5059,6 +5102,7 @@ struct Runtime {
                 self.layout()
                 track_layers(mut self)
                 self.tell_system()
+                self.tell_size()
                 finish_copy(mut self)
             } else {
                 // Each window lays out its own tree; the one in front is in place after.
@@ -5069,6 +5113,7 @@ struct Runtime {
                     self.layout()
                     track_layers(mut self)
                     self.tell_system()
+                    self.tell_size()
                     finish_copy(mut self)
                 }
                 self.use_shown()
@@ -5632,6 +5677,18 @@ struct Runtime {
         const owner = self.system_owner.copy()
         const inst = self.instances[owner].copy()
         inst.system_in(self.system_slot, now)
+        self.settle(owner)
+    }
+
+    /// Gives the window's `on_resize` its size, the first time and when it has changed.
+    fn tell_size(mut self) {
+        if self.size_slot < 0 || !self.instances.contains(self.size_owner) || self.size_told == (self.width, self.height) {
+            return
+        }
+        self.size_told = (self.width, self.height)
+        const owner = self.size_owner.copy()
+        const inst = self.instances[owner].copy()
+        inst.size_in(self.size_slot, self.width, self.height)
         self.settle(owner)
     }
 

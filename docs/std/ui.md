@@ -99,7 +99,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:, floating:, min_width:, min_height:, max_width:, max_height:, resizable: true, on_full_screen:)` | The program's window; its children are laid out top to bottom, and the person can make it no smaller than `min_width` by `min_height` (120 by 80 when not given) and no larger than `max_width` by `max_height`; see [below](#windows) for its size, the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:, floating:, min_width:, min_height:, max_width:, max_height:, resizable: true, on_full_screen:, on_resize:)` | The program's window; its children are laid out top to bottom, and the person can make it no smaller than `min_width` by `min_height` (120 by 80 when not given) and no larger than `max_width` by `max_height`; see [below](#windows) for its size, the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
 | `App(stays_open:, menus:) { Window(...) ... }` | A program of several windows, each open while it is in the view |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side. In a `Row(wrap: true)`, those that have no room left go on in a line under it, `gap` below (`compiler/tests/programs/ui_row_wrap.uni`) |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
@@ -151,6 +151,7 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
 | `.selectable()` | A `Text` or `RichText` whose text can be selected and copied; on a view that holds texts, a press beside them selects from the nearest ([below](#selectable-text)) |
 | `.table()` | A column whose `Row`s are a table's: their cells line up in columns as wide as their widest cell's text; with less room the columns of longer text give up room, wrapping between words, and with less than their longest words take the table keeps that width, so in a `Row(scroll: true)` it scrolls across. Its border is drawn over its rows, which are cut to its corners (`compiler/tests/programs/ui_table.uni`) |
+| `.stays_across()` | In a `Row(scroll: true)`, stays where it is as the rest is scrolled across: the line numbers beside code, the first column of a wide table. It comes after what goes under it, in a `Stack`, with a background of its own (`compiler/tests/programs/ui_row_scroll.uni`) |
 | `.cursor(shape)` | The pointer's shape over the view, where nothing inside it has one of its own ([below](#the-pointer)) |
 | `.context_menu([MenuItem(...), ...])` | A menu where the view is right-clicked |
 | `.gradient(ui.linear_gradient([...], angle:, stops:))`, `.gradient(ui.radial_gradient([...], x:, y:, stops:))` | Fills the view with a gradient of up to eight colours in place of its background, inside its corners: linear at an angle in degrees clockwise from upwards (180, the default, top to bottom), or radial from a point (in fractions of the box) to its farthest corner, as CSS's are |
@@ -959,6 +960,10 @@ sidebar that opens can ask for more room, and a window that is too small for it 
 top left corner staying where it is. With `resizable: false` the person can't change the
 window's size, zoom it or put it in full screen; the program still can, by giving a least and a
 largest size that are the same.
+
+`on_resize` is given the window's width and height as it opens and whenever they change, before
+anything is shown at the new size: a view leaves out what a narrow window has no room for, or
+shows it another way (`compiler/tests/programs/ui_window_size.uni`).
 
 `on_full_screen` is given `true` once the window fills the screen and `false` once it is back:
 in between it has no title bar, so there is no room to leave for its buttons, and a player may
