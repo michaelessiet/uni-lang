@@ -7,6 +7,13 @@ do about it. The reasons are in [docs/decisions/](docs/decisions/README.md).
 
 A pull request that a program could notice adds a line under "Unreleased".
 
+## Unreleased
+
+### Changed
+
+- Text typed in a `ui` window on an iPhone is corrected and predicted by its keyboard, and can be
+  dictated or composed with an input method. A field's `kind` chooses the keyboard.
+
 ## 0.2.0
 
 In testing as 0.2.0-rc.1. This is everything since 0.1.0, and the largest changes are:

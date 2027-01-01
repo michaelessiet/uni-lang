@@ -6556,6 +6556,27 @@ struct Runtime {
         return char_under(v.layout, x - v.x, y - v.y)
     }
 
+    /// The offset in the input document nearest a point of the window, between two characters: where a
+    /// caret put there goes. A point outside the field counts as the nearest in it.
+    fn input_nearest(mut self, x: f64, y: f64): i64 {
+        const doc = self.input_document() ?? return 0
+        const f = find(self.tree, self.focus) ?? return 0
+        const r = f.frame
+        const px = math.min(math.max(x, r.x), r.x + math.max(r.width - 1, 0.0))
+        const py = math.min(math.max(y, r.y), r.y + math.max(r.height - 1, 0.0))
+        const at = self.input_offset_at(px, py) ?? return doc.sel_end
+        if at >= doc.text.len {
+            return at
+        }
+        if const got = self.input_rect(at, doc.text.ceil_char_boundary(at + 1)) {
+            // Past the middle of the character it is on, after it.
+            if got.1 > at && px > got.0.x + got.0.width / 2 {
+                return got.1
+            }
+        }
+        return at
+    }
+
     /// Selects a range of the input document, which an input method then replaces with what it
     /// types or composes there (reconversion). Not while it composes: then it replaces the
     /// composition.

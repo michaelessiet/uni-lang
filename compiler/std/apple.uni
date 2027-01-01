@@ -2024,6 +2024,25 @@ pub extern objc class UIColor: NSObject {
     fn getRed_green_blue_alpha(self, r: *f64, g: *f64, b: *f64, a: *f64): bool
 }
 
+/// A place in a view's text, and a range of it, as `UITextInput` passes them about: a view that
+/// takes text has classes of its own under these.
+@framework("UIKit")
+pub extern objc class UITextPosition: NSObject {}
+
+@framework("UIKit")
+pub extern objc class UITextRange: NSObject {
+    fn start(self): UITextPosition
+    fn end(self): UITextPosition
+    fn isEmpty(self): bool
+}
+
+/// Finds the words, sentences and lines of a view's text by asking it for the text.
+@framework("UIKit")
+pub extern objc class UITextInputStringTokenizer: NSObject {
+    fn alloc(): UITextInputStringTokenizer
+    fn initWithTextInput(own self, input: UIResponder): UITextInputStringTokenizer
+}
+
 /// `UIUserInterfaceStyleDark`: a trait collection in dark mode.
 pub const UI_USER_INTERFACE_STYLE_DARK: i64 = 2
 /// `UIAccessibilityContrastHigh`.
