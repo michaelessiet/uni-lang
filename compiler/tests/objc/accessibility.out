@@ -10,5 +10,6 @@ button frame inside the window: true
 pressed: true
 field: Ada
 element at its middle: true
+read while it drew: true
 checked: true
 closed

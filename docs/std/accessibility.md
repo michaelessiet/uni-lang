@@ -110,8 +110,10 @@ turns it back off.
 Each call asks the other app and waits for its answer, up to the element's time limit
 (`set_timeout_ms`, the system's 6 s unless set). Every function that reads or acts
 is therefore `@blocking`: async code runs them with `spawn`. An app that is busy is not answered
-until the limit, and neither is a program asking about its own windows from its main thread,
-which is the thread that would answer; ask from a worker thread instead.
+until the limit.
+
+A program may ask about its own windows, from a worker thread. Its main thread answers, as soon
+as it is free: while it waits for the worker, each call fails after 6 s.
 
 ## Testing
 

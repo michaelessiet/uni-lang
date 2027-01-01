@@ -70,3 +70,39 @@ fn objc_programs() {
         skipped!("what the {} programs that use AppKit do, which only a Mac can run: they build, and stop at the first message", programs().len());
     }
 }
+
+/// A class the standard library asks about with `has_class` may be missing on the Mac, so a
+/// program must not name its symbol: a missing one fails the link, and the start of an app built
+/// on a newer macOS. It is looked up while the program runs, which is what a declaration with no
+/// `@framework` does.
+#[test]
+fn classes_that_may_be_missing_are_looked_up() {
+    fn sources(dir: &Path, into: &mut String) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                sources(&path, into);
+            } else if path.extension().is_some_and(|x| x == "uni") {
+                into.push_str(&std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    let mut std_sources = String::new();
+    sources(&root().join("compiler/std"), &mut std_sources);
+    let maybe: Vec<&str> =
+        std_sources.split("has_class(\"").skip(1).filter_map(|s| s.split_once('"').map(|(name, _)| name)).collect();
+    assert!(maybe.contains(&"NSGlassEffectView"), "{:?}", maybe);
+
+    let c = std::env::temp_dir().join(format!("uni-objc-classes-{}.c", std::process::id()));
+    let out = uni(
+        &["build", "--target", "macos", "--emit-c", "-o", c.to_str().unwrap(), "compiler/tests/objc/accessibility.uni"],
+        &[],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let code = std::fs::read_to_string(&c).unwrap();
+    let _ = std::fs::remove_file(&c);
+    assert!(code.contains("OBJC_CLASS_$_NSView"), "a class every macOS has is named");
+    for name in maybe {
+        assert!(!code.contains(&format!("OBJC_CLASS_$_{}\"", name)), "`{}` may be missing: declare it without `@framework`", name);
+    }
+}

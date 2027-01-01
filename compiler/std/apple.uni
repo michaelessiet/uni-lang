@@ -648,7 +648,9 @@ pub extern objc class NSAccessibilityElement: NSObject {
 
 /// The Liquid Glass of macOS 26 and later: what is behind it shows through, bent and blurred
 /// at its edges, with a rim of light. `has_class("NSGlassEffectView")` says whether it is there.
-@framework("AppKit")
+// No `@framework`: that names the class's own symbol, which macOS 15 and its SDK do not have, so
+// no program with a window would link there, nor start there when built on macOS 26. Without it
+// the class is looked up while the program runs, in the AppKit that `NSView` brings.
 pub extern objc class NSGlassEffectView: NSView {
     fn alloc(): NSGlassEffectView
     fn initWithFrame(own self, frame: CGRect): NSGlassEffectView
