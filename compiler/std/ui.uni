@@ -8209,6 +8209,11 @@ fn paint_field(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
 /// How long a caret that blinks shows, and how long it is then hidden.
 const CARET_BLINK_MS: f64 = 530
 
+/// How long a caret goes on blinking with nothing typed, clicked or moved to, in half turns:
+/// about ten seconds, after which it stays shown. Drawing a window twice a second keeps the
+/// processor and the GPU from resting, and the GPU's memory held, for as long as it is open.
+const CARET_TURNS = 20
+
 /// Whether the caret of the focused field or editor is drawn now: not in a window that is not
 /// in front, and, where carets blink, for the first half of each turn since something was
 /// last typed or clicked or the focus moved.
@@ -8219,7 +8224,8 @@ fn caret_shown(rt: Runtime): bool {
     if !rt.caret_blinks {
         return true
     }
-    return (((rt.now - rt.caret_since) / CARET_BLINK_MS) as i64) % 2 == 0
+    const turn = ((rt.now - rt.caret_since) / CARET_BLINK_MS) as i64
+    return turn >= CARET_TURNS || turn % 2 == 0
 }
 
 /// Whether a caret that blinks is in the window: the focus is in a field or an editor.
@@ -8232,12 +8238,15 @@ fn caret_blinking(rt: Runtime): bool {
 }
 
 /// How long until a caret that blinks shows or hides next, in milliseconds; `None` when none
-/// is in the window. A platform wakes then to draw it, and draws nothing between.
+/// is in the window or it has blinked its last. A platform wakes then to draw it, and draws nothing between.
 fn caret_wait(rt: Runtime): f64? {
     if !caret_blinking(rt) {
         return None
     }
     const since = rt.now - rt.caret_since
+    if since >= CARET_TURNS as f64 * CARET_BLINK_MS {
+        return None
+    }
     return CARET_BLINK_MS - (since - math.floor(since / CARET_BLINK_MS) * CARET_BLINK_MS)
 }
 

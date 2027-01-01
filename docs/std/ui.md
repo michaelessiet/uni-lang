@@ -468,7 +468,8 @@ same length (to capitals, say) keeps the selection, and other text puts the care
 
 The caret is a line a point wide in the accent colour. On a screen it blinks, showing for half
 a second and hidden for the next, whole again whenever something is typed or clicked or the
-focus moves; between blinks the window is not drawn. A test's caret is still, so that a scene
+focus moves; between blinks the window is not drawn, and after about ten seconds with none of
+that the caret stays shown, so that a window left open comes to rest. A test's caret is still, so that a scene
 is the same whenever it is taken, unless it asks with `Tester.set_caret_blink(true)`. In an
 empty field it stands before the placeholder, a point clear of its first letter, and a window
 that is not in front draws none.
@@ -843,7 +844,7 @@ With `UNI_UI_STATS=1` the window writes a line on standard error for each second
 drew or built anything:
 
 ```
-ui: 61 frames (input 3, animation 58); 61 builds, 0.42 ms each; a frame: paint 0.31 ms, draw 1.10 ms, 842 commands, 3 GPU passes
+ui: 61 frames (input 3, animation 58); 61 builds, 0.42 ms each; a frame: paint 0.31 ms, draw 1.10 ms of which 0.64 waiting, 842 commands, 3 GPU passes
 ```
 
 The frames, then what asked for them: `input` (the mouse, the keys, an input method, a screen
@@ -851,7 +852,8 @@ reader), `animation`, `effect` (a result an effect delivered), `resize` (the win
 scale), `system` (appearance, accent and accessibility settings), `timer` (a tooltip's delay,
 a key sequence's) and `other` (the first frame, say); a frame two things asked for counts for
 both. Then the builds of the view with its layout, and the time each took on average; then
-what a frame cost on average: painting its scene and drawing it with the GPU; and the last
+what a frame cost on average: painting its scene and drawing it with the GPU, with how much of that was spent waiting for the
+screen to give back a surface or for the GPU, rather than working; and the last
 frame's scene commands and GPU passes. A second with nothing drawn or built writes nothing,
 so a window at rest is silent. It goes through [`std apple`](apple.md), which declares the
 Objective-C classes it needs ([decision 0022](../decisions/0022-objective-c-classes.md)).

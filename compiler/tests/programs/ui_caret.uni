@@ -68,3 +68,20 @@ test "a window that is not in front draws no caret" {
     app.set_active(true)
     print("in front again: {caret(mut app)}")
 }
+
+test "a caret left alone stops blinking, and stays shown" {
+    var app = ui.testing.start(Page {})
+    app.click(role: TextField)
+    app.set_caret_blink(true)
+    app.advance(540)
+    assert caret(mut app) == "none"
+    app.advance(9540)
+    assert caret(mut app) == "none"
+    for _ in 0..5 {
+        app.advance(530)
+        assert caret(mut app) != "none"
+    }
+    app.type_text(role: TextField, text: "A")
+    app.advance(540)
+    assert caret(mut app) == "none"
+}
