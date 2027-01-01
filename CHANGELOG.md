@@ -7,6 +7,13 @@ do about it. The reasons are in [docs/decisions/](docs/decisions/README.md).
 
 A pull request that a program could notice adds a line under "Unreleased".
 
+## Unreleased
+
+### Added
+
+- An iOS app has the `icon` of `[app]`, and `info` under `[app.ios]` adds keys to its
+  `Info.plist`, such as why it wants the camera.
+
 ## 0.2.0
 
 In testing as 0.2.0-rc.1. This is everything since 0.1.0, and the largest changes are:
