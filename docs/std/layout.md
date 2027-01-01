@@ -156,6 +156,11 @@ Where it differs from Yoga, on purpose:
   takes such a sum as zero; Yoga works in `f32`, where the sum is often a rounding error instead,
   whose sign decides whether items keep their minimum or become billions of pixels wide
   (`stats.saturated_lines`).
+- **Items that shrink beside one at its minimum.** Yoga takes an item that reaches its minimum out
+  of the factors at once, so the items after it are asked for more than their share and may be
+  held at their minimum too, with room to spare. It then shrinks none of them, and the line runs
+  past its end. `layout` shares the lack out by the factors of all of them, as a web browser does
+  (also counted in `stats.saturated_lines`).
 
 ## Testing
 

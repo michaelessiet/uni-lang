@@ -187,3 +187,30 @@ expect 0 0 0 200 200
 expect 1 150 150 50 50
 expect 2 0 150 50 50
 end
+
+# Not Yoga's, which leaves 1 and 3 at 236 and 441 here, 208 past the row's end: 1 reaches its
+# least, and 3 gives up what is still lacking, as in a web browser.
+case shrinks_past_one_at_its_least
+avail 860 100
+node 0 -1 dir=row
+node 1 0 w=236 minw=180 shrink=1
+node 2 0 w=0 minw=390 grow=1
+node 3 0 w=441 minw=281 shrink=1
+expect 0 0 0 860 100
+expect 1 0 0 180 100
+expect 2 180 0 390 100
+expect 3 570 0 290 100
+end
+
+# The same with room for both at their least and no more.
+case shrinks_to_the_least_of_all
+avail 851 100
+node 0 -1 dir=row
+node 1 0 w=236 minw=180 shrink=1
+node 2 0 w=0 minw=390 grow=1
+node 3 0 w=441 minw=281 shrink=1
+expect 0 0 0 851 100
+expect 1 0 0 180 100
+expect 2 180 0 390 100
+expect 3 570 0 281 100
+end
