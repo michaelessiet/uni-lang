@@ -24,6 +24,7 @@
 //!
 //! [app.ios]
 //! team = "AB12CD34EF"                 # the Apple team that signs it for a phone (`provision.rs`)
+//! info = { NSCameraUsageDescription = "…" }       # more Info.plist keys
 //! ```
 //!
 //! The bundle holds `Contents/Info.plist`, `Contents/PkgInfo`, the executable in
@@ -63,6 +64,9 @@ pub struct Ios {
     /// The Apple team whose certificate signs the app for a phone, as `AB12CD34EF`; by default
     /// the one team with a development certificate in the keychain (`provision.rs`).
     pub team: Option<String>,
+    /// More keys for `Info.plist`, such as why the app wants the camera: iOS ends an app that
+    /// asks for it, or for Face ID, without them.
+    pub info: Vec<(String, Value)>,
 }
 
 /// The `[app.android]` table (`src/apk.rs`).
@@ -121,6 +125,28 @@ const HANDLER_RANKS: &[&str] = &["Owner", "Default", "Alternate", "None"];
 
 /// What `document_types` is, for its errors.
 const DOCUMENT_TYPES_SHAPE: &str = "`document_types` is a list of tables, as in [{ name = \"Markdown\", extensions = [\"md\"], role = \"Editor\" }]";
+
+/// The keys `ios_info_plist` writes itself, which `[app.ios] info` cannot give. The orientations
+/// and the launch screen are not among them: an app may have others.
+const IOS_PLIST_KEYS: &[&str] = &[
+    "CADisableMinimumFrameDurationOnPhone",
+    "CFBundleDevelopmentRegion",
+    "CFBundleDisplayName",
+    "CFBundleExecutable",
+    "CFBundleIcons",
+    "CFBundleIcons~ipad",
+    "CFBundleIdentifier",
+    "CFBundleInfoDictionaryVersion",
+    "CFBundleName",
+    "CFBundlePackageType",
+    "CFBundleShortVersionString",
+    "CFBundleSupportedPlatforms",
+    "CFBundleVersion",
+    "LSRequiresIPhoneOS",
+    "MinimumOSVersion",
+    "UIApplicationSceneManifest",
+    "UIDeviceFamily",
+];
 
 /// The keys `info_plist` writes itself, which `[app.macos] info` cannot give.
 const PLIST_KEYS: &[&str] = &[
@@ -391,8 +417,18 @@ fn read_ios(path: &Path, table: Option<&std::collections::BTreeMap<String, Value
         match (key.as_str(), v) {
             // Apple's team ids are ten letters and digits.
             ("team", Value::Str(s)) if s.len() == 10 && s.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) => ios.team = Some(s.clone()),
+            ("info", Value::Table(t)) => {
+                for (k, v) in t {
+                    if IOS_PLIST_KEYS.contains(&k.as_str()) {
+                        return Err(at(format!("`info` cannot set `{}`, which [app] sets", k)));
+                    }
+                    plist_value(v).map_err(|e| at(format!("`info.{}`: {}", k, e)))?;
+                    ios.info.push((k.clone(), v.clone()));
+                }
+            }
+            ("info", _) => return Err(at("`info` is a table of Info.plist keys, as in { NSCameraUsageDescription = \"…\" }".into())),
             ("team", _) => return Err(at("`team` is an Apple team id, ten capital letters and digits, as in \"AB12CD34EF\" (Xcode's Settings, Accounts, shows yours)".into())),
-            _ => return Err(at(format!("unknown setting `{}`; it takes team", key))),
+            _ => return Err(at(format!("unknown setting `{}`; it takes team and info", key))),
         }
     }
     Ok(ios)
@@ -506,7 +542,7 @@ pub fn info_plist(app: &App, with_icon: bool) -> String {
 /// configuration, and `CADisableMinimumFrameDurationOnPhone` lets an iPhone with ProMotion
 /// draw it at 120 frames a second rather than 60, as the host's display link asks while
 /// something moves.
-pub fn ios_info_plist(app: &App, simulator: bool) -> String {
+pub fn ios_info_plist(app: &App, simulator: bool, with_icon: bool) -> String {
     let scenes = "<dict>\n\t\t<key>UIApplicationSupportsMultipleScenes</key>\n\t\t<false/>\n\t\t<key>UISceneConfigurations</key>\n\t\t<dict>\n\t\t\t<key>UIWindowSceneSessionRoleApplication</key>\n\t\t\t<array>\n\t\t\t\t<dict>\n\t\t\t\t\t<key>UISceneConfigurationName</key>\n\t\t\t\t\t<string>Default</string>\n\t\t\t\t</dict>\n\t\t\t</array>\n\t\t</dict>\n\t</dict>";
     let mut entries: Vec<(&str, String)> = vec![
         ("CADisableMinimumFrameDurationOnPhone", "<true/>".into()),
@@ -527,6 +563,15 @@ pub fn ios_info_plist(app: &App, simulator: bool) -> String {
         ("UILaunchScreen", "<dict/>".into()),
         ("UISupportedInterfaceOrientations", "<array>\n\t\t<string>UIInterfaceOrientationPortrait</string>\n\t\t<string>UIInterfaceOrientationLandscapeLeft</string>\n\t\t<string>UIInterfaceOrientationLandscapeRight</string>\n\t</array>".into()),
     ];
+    if with_icon {
+        let icons = |names: &str| format!("<dict>\n\t\t<key>CFBundlePrimaryIcon</key>\n\t\t<dict>\n\t\t\t<key>CFBundleIconFiles</key>\n\t\t\t<array>{}</array>\n\t\t</dict>\n\t</dict>", names);
+        entries.push(("CFBundleIcons", icons("<string>AppIcon60x60</string>")));
+        entries.push(("CFBundleIcons~ipad", icons("<string>AppIcon60x60</string><string>AppIcon76x76</string><string>AppIcon83.5x83.5</string>")));
+    }
+    for (k, v) in &app.ios.info {
+        entries.retain(|(name, _)| name != k);
+        entries.push((k.as_str(), plist_value(v).unwrap_or_default()));
+    }
     entries.sort_by(|a, b| a.0.cmp(b.0));
     let mut s = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n");
     for (k, v) in entries {
@@ -534,6 +579,25 @@ pub fn ios_info_plist(app: &App, simulator: bool) -> String {
     }
     s.push_str("</dict>\n</plist>\n");
     s
+}
+
+/// An iOS app's icon as files beside the executable, each its name and its size in pixels: the
+/// Home Screen's on an iPhone, at two and three pixels a point, and on an iPad and an iPad Pro.
+/// UIKit finds them by the names `ios_info_plist` gives (`CFBundleIconFiles`), with the scale and
+/// the device after them, and makes the smaller ones of Settings and Spotlight from them.
+pub const IOS_ICONS: &[(&str, u32)] = &[("AppIcon60x60@2x.png", 120), ("AppIcon60x60@3x.png", 180), ("AppIcon76x76@2x~ipad.png", 152), ("AppIcon83.5x83.5@2x~ipad.png", 167)];
+
+/// The files of an iOS app's icon, if it has one: each its name in the bundle and its PNG. The
+/// image is square, at least as large as the largest of them.
+pub fn ios_icon(app: &App) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    let Some(path) = &app.icon else { return Ok(vec![]) };
+    let png = std::fs::read(path).map_err(|e| format!("cannot read the icon {}: {}", path.display(), e))?;
+    let img = crate::png::decode(&png).map_err(|e| format!("the icon {}: {}", path.display(), e))?;
+    let least = IOS_ICONS.iter().map(|i| i.1).max().unwrap_or(0);
+    if img.width != img.height || img.width < least {
+        return Err(format!("the icon {}: it is {} by {} pixels; an iOS app's icon is square, at least {} by {}, best 1024 by 1024", path.display(), img.width, img.height, least, least));
+    }
+    Ok(IOS_ICONS.iter().map(|&(name, size)| (name, if size == img.width { png.clone() } else { crate::png::encode(&crate::png::resize(&img, size, size)) })).collect())
 }
 
 /// The images of an `.icns` file: each type, and its size in pixels. A type ending in `@2x`
@@ -849,7 +913,7 @@ mod tests {
 
     #[test]
     fn ios_plist_asks_for_120_hz() {
-        let p = ios_info_plist(&app(), true);
+        let p = ios_info_plist(&app(), true, false);
         assert!(p.contains("<key>CADisableMinimumFrameDurationOnPhone</key>\n\t<true/>"), "{}", p);
         assert!(p.contains("<key>CFBundleExecutable</key>\n\t<string>Activity &amp; Co</string>"));
         assert!(p.contains("<key>CFBundleIdentifier</key>\n\t<string>dev.example.activity</string>"));
@@ -857,9 +921,49 @@ mod tests {
         assert!(p.contains("<key>UISceneConfigurationName</key>\n\t\t\t\t\t<string>Default</string>"));
         assert!(p.contains("<key>MinimumOSVersion</key>\n\t<string>16.0</string>"));
         assert!(p.contains("<key>UILaunchScreen</key>\n\t<dict/>"));
-        assert!(ios_info_plist(&app(), false).contains("<string>iPhoneOS</string>"));
+        assert!(ios_info_plist(&app(), false, false).contains("<string>iPhoneOS</string>"));
         assert_eq!(p.matches("<dict>").count(), p.matches("</dict>").count());
         assert_eq!(p.matches("<array>").count(), p.matches("</array>").count());
+    }
+
+    #[test]
+    fn ios_plist_takes_more_keys_and_an_icon() {
+        let mut a = app();
+        a.ios.info = vec![
+            ("NSCameraUsageDescription".into(), Value::Str("To read the code on your Mac".into())),
+            ("UISupportedInterfaceOrientations".into(), Value::Array(vec![Value::Str("UIInterfaceOrientationPortrait".into())])),
+        ];
+        let p = ios_info_plist(&a, false, true);
+        assert!(p.contains("<key>NSCameraUsageDescription</key>\n\t<string>To read the code on your Mac</string>"), "{}", p);
+        // One of the program's own takes the place of the one every app gets.
+        assert_eq!(p.matches("<key>UISupportedInterfaceOrientations</key>").count(), 1);
+        assert!(!p.contains("LandscapeLeft"));
+        assert!(p.contains("<key>CFBundleIcons</key>") && p.contains("<string>AppIcon60x60</string>"));
+        assert!(!ios_info_plist(&app(), false, false).contains("CFBundleIcons"));
+        assert_eq!(p.matches("<dict>").count(), p.matches("</dict>").count());
+        // The keys it writes itself are those a program is refused.
+        for line in p.lines().filter(|l| l.starts_with("\t<key>")) {
+            let key = line.trim().trim_start_matches("<key>").trim_end_matches("</key>");
+            let free = key.starts_with("NS") || key.starts_with("UILaunch") || key.starts_with("UISupported");
+            assert_eq!(IOS_PLIST_KEYS.contains(&key), !free, "{}", key);
+        }
+    }
+
+    #[test]
+    fn ios_icon_has_every_size() {
+        let dir = std::env::temp_dir().join(format!("uni-ios-icon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let square = |n: u32| crate::png::encode(&crate::png::Image { width: n, height: n, rgba: vec![200; (n * n * 4) as usize] });
+        let mut a = app();
+        assert!(ios_icon(&a).unwrap().is_empty());
+        a.icon = Some(dir.join("icon.png"));
+        std::fs::write(dir.join("icon.png"), square(256)).unwrap();
+        let made = ios_icon(&a).unwrap();
+        let sizes: Vec<(&str, u32)> = made.iter().map(|(n, png)| (*n, crate::png::decode(png).unwrap().width)).collect();
+        assert_eq!(sizes, IOS_ICONS.to_vec());
+        std::fs::write(dir.join("icon.png"), square(100)).unwrap();
+        assert!(ios_icon(&a).unwrap_err().contains("at least 180 by 180"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

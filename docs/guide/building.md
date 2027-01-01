@@ -211,7 +211,17 @@ macOS ([below](#macos-apps)): the executable and an `Info.plist` beside it (an i
 flat), signed ad hoc. The `Info.plist` names the bundle, its version and the scene UIKit makes,
 asks for iOS 16, a launch screen and every orientation, and sets
 `CADisableMinimumFrameDurationOnPhone`, without which an iPhone's ProMotion screen gives an app
-at most 60 frames a second. Then:
+at most 60 frames a second. The app's `icon` is put in at the sizes iPhones and iPads show it at
+(a square PNG, at least 180 pixels, best 1024), and `info` under `[app.ios]` adds keys to the
+`Info.plist`, as it does for macOS. iOS ends an app that asks for the camera or Face ID without
+saying why:
+
+```toml
+[app.ios]
+info = { NSCameraUsageDescription = "To read the code on your Mac", NSFaceIDUsageDescription = "To check that it is you" }
+```
+
+Then:
 
 ```
 uni build --app --target aarch64-apple-ios-sim
