@@ -237,6 +237,10 @@ pub struct Options {
     /// What ends text that was cut short: by `max_lines`, or by `width` when lines do not
     /// wrap. Empty to cut without one.
     pub ellipsis: String = "…"
+    /// How many characters at the end of a line that does not wrap stay when it is cut short, as the
+    /// last part of a path: the ellipsis then stands before them, in place of what was cut. Fewer
+    /// where there is not room for all of them.
+    pub keep_end: i64 = 0
     /// Whether lines wrap at `width`; when they do not, they end only at line breaks in the
     /// text.
     pub wrap: bool = true
@@ -621,7 +625,7 @@ pub struct Layout {
         for r in l.runs {
             if r.ellipsis {
                 // The ellipsis stands for what was cut: a caret goes before it.
-                out.push(Cell { start: l.content_end, end: l.content_end, left: r.x, right: r.x + r.width, rtl: r.rtl, ellipsis: true })
+                out.push(Cell { start: r.start, end: r.start, left: r.x, right: r.x + r.width, rtl: r.rtl, ellipsis: true })
                 continue
             }
             // The run's clusters, each with its place, then each cut into its graphemes.
@@ -1216,12 +1220,26 @@ fn set_lines(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span]
             }
         }
         var ellipsis: List<GlyphRun> = []
+        // Where what stays after the ellipsis starts.
+        const whole = ce
+        var tail = f.end
         if cut_short && !options.ellipsis.is_empty() {
             const at_span = span_index(spans, if ce > f.start { ce - 1 } else { f.start })
             var run = ellipsis_run(fonts, mut shapes, options.ellipsis, spans[at_span].style, at_span)
             // Back off a grapheme at a time until the ellipsis fits.
             if const w = options.width {
-                while ce > f.start && before[ce] - before[f.start] + run.width > w + 0.001 {
+                if options.keep_end > 0 && !options.wrap {
+                    tail = whole
+                    for _ in 0..options.keep_end {
+                        const at = unicode.prev_grapheme_boundary(text, tail)
+                        if tail <= f.start || before[whole] - before[at] + run.width > w + 0.001 {
+                            break
+                        }
+                        tail = at
+                    }
+                    ce = tail
+                }
+                while ce > f.start && before[ce] - before[f.start] + run.width + before[whole] - before[least(tail, whole)] > w + 0.001 {
                     ce = unicode.prev_grapheme_boundary(text, ce)
                 }
                 ce = content_end(text, f.start, ce)
@@ -1231,7 +1249,7 @@ fn set_lines(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span]
             ellipsis.push(run)
             truncated = true
         }
-        const set = set_line(fonts, mut shapes, text, spans, options, pieces, bidi, before, f.start, if cut_short { ce } else { f.end }, ce, f.hard || i == found.len - 1, top, ellipsis)
+        const set = set_line(fonts, mut shapes, text, spans, options, pieces, bidi, before, f.start, if cut_short { ce } else { f.end }, ce, f.hard || i == found.len - 1, top, ellipsis, if tail < whole { tail } else { f.end }, whole)
         var line = set
         if cut_short {
             line.end = f.end
@@ -1348,8 +1366,9 @@ fn ellipsis_run(fonts: Fonts, mut shapes: font.ShapeCache, ellipsis: str, style:
 }
 
 /// Sets one line: bytes `start` to `end`, showing up to `ce`, at `top`, in visual order from
-/// x 0; `place_line` moves it into place.
-fn set_line(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span], options: Options, pieces: [Piece], bidi: unicode.Bidi, before: [f64], start: i64, end: i64, ce: i64, hard: bool, top: f64, own ellipsis: List<GlyphRun>): Line {
+/// x 0; `place_line` moves it into place. Bytes `tail` to `whole`, if there are any, follow the
+/// ellipsis.
+fn set_line(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span], options: Options, pieces: [Piece], bidi: unicode.Bidi, before: [f64], start: i64, end: i64, ce: i64, hard: bool, top: f64, own ellipsis: List<GlyphRun>, tail: i64, whole: i64): Line {
     const shown_end = ws_end(text, start, end)
     const rtl = bidi.paragraph_level(start) & 1 == 1
     // How high the line is: the most any piece on it reaches above and below the baseline.
@@ -1358,7 +1377,7 @@ fn set_line(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span],
     var seen = false
     for k in piece_after(pieces, start)..pieces.len {
         const p = pieces[k]
-        if p.start >= most(shown_end, start + 1) {
+        if p.start >= most(if tail < whole { whole } else { shown_end }, start + 1) {
             break
         }
         const (a, d) = extent(p.ascent, p.descent, p.shaped.size, options.line_height)
@@ -1387,28 +1406,15 @@ fn set_line(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span],
     var x = 0.0
     var content_w = 0.0
     if shown_end > start {
-        for v in bidi.visual_runs(start, shown_end) {
-            var order: List<i64> = []
-            for k in piece_after(pieces, v.start)..pieces.len {
-                if pieces[k].start >= v.end {
-                    break
-                }
-                order.push(k)
-            }
-            if v.is_rtl() {
-                order.reverse()
-            }
-            for k in order {
-                const p = pieces[k]
-                const lo = most(p.start, v.start)
-                const hi = least(p.end, v.end)
-                const glyphs = line_glyphs(fonts, mut shapes, text, p, lo, hi, start, shown_end)
-                add_runs(fonts, text, spans, p, glyphs, before, lo, hi, ce, baseline, mut x, mut content_w, mut runs)
-            }
-        }
+        add_part(fonts, mut shapes, text, spans, pieces, bidi, before, start, shown_end, ce, baseline, mut x, mut content_w, mut runs)
+    }
+    // What stays at the end goes after the ellipsis.
+    var last: List<GlyphRun> = []
+    if tail < whole {
+        add_part(fonts, mut shapes, text, spans, pieces, bidi, before, tail, whole, whole, baseline, mut x, mut content_w, mut last)
     }
     var width = content_w
-    // The ellipsis ends the line in its direction.
+    // The ellipsis ends the line, or goes before what stays, in its direction.
     for mut e in ellipsis {
         e.rtl = rtl
         width += e.width
@@ -1421,6 +1427,12 @@ fn set_line(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span],
             runs.push(e)
         }
     }
+    if rtl {
+        last.extend(runs)
+        runs = last
+    } else {
+        runs.extend(last)
+    }
     // Put the runs side by side from 0, and the ellipsis's glyphs on the baseline.
     var pen = 0.0
     for mut r in runs {
@@ -1431,13 +1443,13 @@ fn set_line(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span],
             g.pen += shift
             if r.ellipsis {
                 g.y += baseline
-                g.cluster = ce
+                g.cluster = r.start
             }
         }
         decorate(fonts, mut r, baseline)
         pen += r.width
     }
-    return Line { start: start, end: end, content_end: ce, x: 0, width: width, top: top, height: ascent + descent, baseline: baseline, ascent: ascent, descent: descent, rtl: rtl, hard: hard, runs: runs, ws_end: shown_end }
+    return Line { start: start, end: end, content_end: if tail < whole { whole } else { ce }, x: 0, width: width, top: top, height: ascent + descent, baseline: baseline, ascent: ascent, descent: descent, rtl: rtl, hard: hard, runs: runs, ws_end: shown_end }
 }
 
 /// How far a piece reaches above and below the baseline: its font's ascent, and descent with
@@ -1462,6 +1474,29 @@ fn decorate(fonts: Fonts, mut r: GlyphRun, baseline: f64) {
     r.underline_thickness = under
     r.strikeout_y = baseline - strike_at
     r.strikeout_thickness = strike
+}
+
+/// Adds the runs of bytes `start` to `end` of a line, in visual order.
+fn add_part(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span], pieces: [Piece], bidi: unicode.Bidi, before: [f64], start: i64, end: i64, ce: i64, baseline: f64, mut x: f64, mut content_w: f64, mut runs: List<GlyphRun>) {
+    for v in bidi.visual_runs(start, end) {
+        var order: List<i64> = []
+        for k in piece_after(pieces, v.start)..pieces.len {
+            if pieces[k].start >= v.end {
+                break
+            }
+            order.push(k)
+        }
+        if v.is_rtl() {
+            order.reverse()
+        }
+        for k in order {
+            const p = pieces[k]
+            const lo = most(p.start, v.start)
+            const hi = least(p.end, v.end)
+            const glyphs = line_glyphs(fonts, mut shapes, text, p, lo, hi, start, end)
+            add_runs(fonts, text, spans, p, glyphs, before, lo, hi, ce, baseline, mut x, mut content_w, mut runs)
+        }
+    }
 }
 
 /// The glyphs of piece `p` for bytes `lo` to `hi` of a line from `line_start` to `line_end`:
@@ -1847,6 +1882,7 @@ fn take_layouts(mut m: Map<i64, List<shared LayoutEntry>>): Map<i64, List<shared
 fn layout_hash(text: str, spans: [Span], options: Options): i64 {
     var h = mix(0x7F4A7C159E3779B9, if const w = options.width { quantized(w) } else { -1 })
     h = mix(h, options.max_lines)
+    h = mix(h, options.keep_end)
     h = mix(h, if options.wrap { 1 } else { 0 })
     h = mix(h, quantized(options.line_height))
     h = mix(h, quantized(options.scale))

@@ -105,7 +105,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
 | `Spacer()`, `Divider(color:)` | The space left in a row or column; a thin line |
 | `Scroll(gap:, box)` | A column that scrolls when its content is taller than its box; see [below](#scrolling-and-lists) |
-| `Text(text, style:, size:, weight:, color:, italic:, underline:, strikethrough:, align:, lines:, wrap:, mono:, box)` | Text in a style of the theme: `Title`, `Heading`, `Body`, `Caption`, `Code`; `Code`, and any text with `mono: true`, is set in the monospaced faces (the system's fixed-pitch font on macOS, Noto Sans Mono elsewhere); see "Text" below |
+| `Text(text, style:, size:, weight:, color:, italic:, underline:, strikethrough:, align:, lines:, wrap:, mono:, keeps_end:, box)` | Text in a style of the theme: `Title`, `Heading`, `Body`, `Caption`, `Code`; `Code`, and any text with `mono: true`, is set in the monospaced faces (the system's fixed-pitch font on macOS, Noto Sans Mono elsewhere); see "Text" below |
 | `RichText(style:, size:, weight:, color:, align:, lines:, wrap:, mono:, box) { Span(...) }` | One paragraph in several styles |
 | `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, code:, on_click:, mono:)` | A piece of a `RichText`, in the text's style with what it changes; with `mono: true`, in the monospaced faces, as inline code is; with `on_click`, a click on its text runs it, as on a link; with `code:`, a capture name such as `keyword`, it takes the colour the theme gives that name in code, as an editor's text does |
 | `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way, a circle that turns once every 0.9 s while it is shown (still with Reduce Motion) |
@@ -337,7 +337,9 @@ fonts, so their output is the same everywhere.
   in visual order for bidirectional text. `align:` places its lines (`Start`, `Center`, `End`,
   `Justify`; `Start` is the right of Arabic and Hebrew), `lines:` keeps at most that many with
   an ellipsis ending the last, and `wrap: false` ends lines only at line breaks in the text,
-  cutting one too wide for its box short.
+  cutting one too wide for its box short. It is cut at its end, or with `keeps_end: n` before its
+  last `n` characters: `Text(path, wrap: false, keeps_end: name.len)` keeps the last part of a
+  path whole while there is room for it.
 - **Measuring.** Text elements are measured leaves of the layout tree: the window's text
   system is the layout engine's `Measure`, and lays a text out in the space it is offered. A
   text is marked dirty when what it shows changes (its text, size, weight, spans, alignment or

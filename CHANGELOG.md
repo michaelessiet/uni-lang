@@ -21,6 +21,8 @@ A pull request that a program could notice adds a line under "Unreleased".
   `Info.plist`, such as why it wants the camera.
 - `http.websocket(url, headers:)` sends headers of the program's own with the handshake, such as
   the `origin` some servers ask for.
+- A `ui` `Text` on one line can be cut short before its last characters, `keeps_end: n`, as a path
+  that keeps its last part whole; `text.Options` has `keep_end` for it.
 
 ### Changed
 
