@@ -767,6 +767,9 @@ struct BuildOptions {
     /// `uni build --app --target android`: a library for Android's NativeActivity
     /// (`src/android_app.c`), whose output goes to the log under this tag, the app's name.
     android_app: Option<String>,
+    /// What the linker is given after the program's own objects and libraries: the simulated
+    /// entitlements of an app for iOS's simulator.
+    link_args: Vec<String>,
 }
 
 impl BuildOptions {
@@ -774,7 +777,11 @@ impl BuildOptions {
     /// compiler's flags hold the sanitizers, `--profile`, `--static`, `--strip`, the target
     /// and `UNI_CFLAGS`.
     fn settings(&self) -> String {
-        format!("release={} checked={} native={} test={} g={} flags={}", self.release, self.checked, self.cpu_native, self.test, self.debug_info, c_flags(self).join(" "))
+        let mut s = format!("release={} checked={} native={} test={} g={} flags={}", self.release, self.checked, self.cpu_native, self.test, self.debug_info, c_flags(self).join(" "));
+        if !self.link_args.is_empty() {
+            s.push_str(&format!(" link={}", self.link_args.join(" ")));
+        }
+        s
     }
 
     /// Reads an option that `uni build`, `uni run` and `uni test` share at `args[*i]`, moving
@@ -1122,7 +1129,8 @@ fn build_tests(l: &Loaded, opts: &BuildOptions, mut tests: Option<&mut TestKeys>
     if key.is_some() && built.is_some() {
         key = settings(&natives).ok().map(|s| cache::key(src, &s, &cc_of(opts)));
     }
-    let native_link: Vec<String> = built.as_ref().map(|b| b.link_args()).unwrap_or_default();
+    let mut native_link: Vec<String> = built.as_ref().map(|b| b.link_args()).unwrap_or_default();
+    native_link.extend(opts.link_args.iter().cloned());
     let copts = codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false, android_app: opts.android_app.is_some(), mark_places: false };
     if objects::wanted(&program, opts) {
         // A debug build: a C file per Uni file, each compiled only when its C changed.
@@ -1818,6 +1826,16 @@ fn make_ios_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, d
     if let Err(e) = std::fs::create_dir_all(&out) {
         ui::error(&format!("cannot write {}: {}", out.display(), e));
         return Err(2);
+    }
+    if phone.is_none() {
+        // Named by what they say, so that a build with other entitlements has another key.
+        let text = app::ios_simulated_entitlements(&app.id);
+        let file = cache::dir().join("entitlements").join(format!("{}.xcent", cache::hash(&[&text])));
+        if let Err(e) = std::fs::create_dir_all(file.parent().unwrap_or(Path::new("."))).and_then(|_| std::fs::write(&file, &text)) {
+            ui::error(&format!("cannot write {}: {}", file.display(), e));
+            return Err(1);
+        }
+        opts.link_args = ["-sectcreate", "__TEXT", "__entitlements"].iter().map(|a| a.to_string()).chain([file.display().to_string()]).flat_map(|a| ["-Xlinker".to_string(), a]).collect();
     }
     // An app in Uni's cache is named without the cache's folder.
     let shown = if dir.is_some() { PathBuf::from(out.file_name().unwrap_or_default()) } else { out.clone() };
