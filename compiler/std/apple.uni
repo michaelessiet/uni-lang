@@ -1091,6 +1091,8 @@ pub const NS_CONTROL_STATE_ON: i64 = 1
 
 /// `NSEventTypeLeftMouseDown`.
 pub const NS_EVENT_LEFT_MOUSE_DOWN: u64 = 1
+/// `NSEventTypeKeyDown`.
+pub const NS_EVENT_KEY_DOWN: u64 = 10
 
 /// `NSWindowStyleMask`.
 pub const NS_WINDOW_TITLED: u64 = 1
