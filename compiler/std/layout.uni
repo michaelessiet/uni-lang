@@ -288,7 +288,9 @@ pub struct Stats {
     pub measure_calls: i64 = 0
     /// Lines where every item that could grow or shrink reached its maximum or minimum in
     /// the first of the two passes that share out the space, and an item's size depends on
-    /// that: the sizes Yoga gives these depend on how its sums of `f32` happen to round.
+    /// that: the sizes Yoga gives these depend on how its sums of `f32` happen to round. And
+    /// lines whose items shrink though Yoga, its first pass having frozen more of them than it
+    /// should, leaves them all at their whole size, past the line's end.
     pub saturated_lines: i64 = 0
     /// Sizes worked out again, though the space given was the same, because a node has
     /// percentages and its owner's size changed. Yoga would take the earlier size.
@@ -1428,6 +1430,17 @@ pub struct Tree {
     fn resolve_flexible<M: Measure>(mut self, mut m: M, n: i64, mut line: Line, main: Direction, cross: Direction, ow: f64, main_owner: f64, inner_main: f64, inner_cross: f64, inner_w: f64, inner_h: f64, main_overflows: bool, cross_mode: Sizing, perform: bool) {
         const original = line.remaining
         self.distribute_first(n, mut line, main, ow, main_owner, inner_main, inner_w)
+        if original < 0 && line.remaining >= 0 {
+            // The first pass takes each item it freezes out of the factors at once, so that an
+            // item after it is asked for more than its share, and may be frozen at its least
+            // where it had room to spare. Nothing was then left to take, and the second pass,
+            // as Yoga's, took nothing from any item: all of them kept their whole sizes, past
+            // the line's end. Here each is weighed by its share of the whole.
+            line.remaining = original
+            line.total_shrink = line.start_shrink
+            self.freeze_least(n, mut line, main, ow, main_owner, inner_main, inner_w)
+            self.stats.saturated_lines += 1
+        }
         const distributed = self.distribute_second(mut m, n, mut line, main, cross, ow, main_owner, inner_main, inner_cross, inner_w, inner_h, main_overflows, cross_mode, perform)
         line.remaining = original - distributed
     }
@@ -1463,6 +1476,31 @@ pub struct Tree {
             }
         }
         line.remaining -= delta
+    }
+
+    /// Freezes the items that their share of what is lacking would take under their least, with the
+    /// factors as they were before any was frozen.
+    fn freeze_least(self, n: i64, mut line: Line, main: Direction, ow: f64, main_owner: f64, inner_main: f64, inner_w: f64) {
+        var delta = 0.0
+        var frozen = 0.0
+        for i in line.start..line.end {
+            const c = self.kids[n][i]
+            if self.is_hidden(c) || self.is_absolute(c) {
+                continue
+            }
+            const basis = self.bound_within(c, main, self.nodes[c].layout.flex_basis, main_owner, ow)
+            const scaled = -self.flex_shrink(c) * basis
+            if defined(scaled) && scaled != 0 {
+                const base = basis + line.remaining / line.total_shrink * scaled
+                const bounded = self.bound(c, main, base, inner_main, inner_w)
+                if defined(base) && defined(bounded) && base != bounded {
+                    delta += bounded - basis
+                    frozen += -self.flex_shrink(c) * self.nodes[c].layout.flex_basis
+                }
+            }
+        }
+        line.remaining -= delta
+        line.total_shrink -= frozen
     }
 
     fn distribute_second<M: Measure>(mut self, mut m: M, n: i64, mut line: Line, main: Direction, cross: Direction, ow: f64, main_owner: f64, inner_main: f64, inner_cross: f64, inner_w: f64, inner_h: f64, main_overflows: bool, cross_mode: Sizing, perform: bool): f64 {
