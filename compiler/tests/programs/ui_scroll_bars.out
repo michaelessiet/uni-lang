@@ -17,4 +17,7 @@ its scroll view can scroll: true, its height: 276.0
 scrolled: 120.0
 beside Here: true, level with it: true
 ok      a popover's scroll view, and an anchor
-3 passed, 0 failed
+tapped: 0.0
+clicked: true
+ok      a finger on a bar scrolls nothing
+4 passed, 0 failed
