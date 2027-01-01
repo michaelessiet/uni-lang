@@ -21,6 +21,13 @@ A pull request that a program could notice adds a line under "Unreleased".
   `Info.plist`, such as why it wants the camera.
 - `http.websocket(url, headers:)` sends headers of the program's own with the handshake, such as
   the `origin` some servers ask for.
+- A `ui` `Text` on one line can be cut short before its last characters, `keeps_end: n`, as a path
+  that keeps its last part whole; `text.Options` has `keep_end` for it.
+
+### Changed
+
+- Text typed in a `ui` window on an iPhone is corrected and predicted by its keyboard, and can be
+  dictated or composed with an input method. A field's `kind` chooses the keyboard.
 
 ## 0.2.0
 
@@ -184,6 +191,7 @@ In testing as 0.2.0-rc.1. This is everything since 0.1.0, and the largest change
 - More motion in `ui`: curves of a program's own (`Springy(ms, bounce)`, `EaseOut(ms)`,
   `EaseInOut(ms)`, `Linear(ms)`), a `delay:`, and transitions from any offset or size (`Offset`,
   `Grow`), at once (`Instant`), or that leave another way than they enter (`leave:`).
+
 
 ### Changed
 
