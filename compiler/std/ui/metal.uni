@@ -91,7 +91,11 @@ struct Prepared {
 /// A device's Metal objects.
 struct Metal {
     device: apple.MTLDevice
-    queue: apple.MTLCommandQueue
+    /// Made for the first frame, and again for the first after a rest (`rest`): while there is
+    /// one, the driver keeps memory for the commands given to it, whatever the window's size.
+    queue: apple.MTLCommandQueue? = None
+    /// How long the frame being drawn has waited, in seconds, for the screen and for the GPU.
+    waited: f64 = 0
     functions: List<apple.MTLFunction?>
     /// The shaders compiled by `uni build`, if the program holds them.
     library: apple.MTLLibrary? = None
@@ -369,6 +373,40 @@ struct Metal {
         }
     }
 
+    /// The queue frames are given to.
+    fn queue_now(mut self): Result<apple.MTLCommandQueue> {
+        if const q = self.queue {
+            return q.copy()
+        }
+        unsafe {
+            const q = self.device.newCommandQueue() ?? return error("cannot make a Metal command queue")
+            self.queue = q.copy()
+            return q
+        }
+    }
+
+    /// Lets go of the queue and the frames' buffers, unless a frame is on its way or tiles wait
+    /// for the next one. Whether it did.
+    fn rest(mut self): bool {
+        if self.blits.len > 0 {
+            return false
+        }
+        for s in self.ring {
+            if const cmd = s.cmd {
+                unsafe {
+                    if cmd.status() < apple.MTL_COMMAND_BUFFER_COMPLETED {
+                        return false
+                    }
+                }
+            }
+        }
+        self.ring = [FrameSlot {}, FrameSlot {}, FrameSlot {}]
+        self.slot = 0
+        self.slot_ready = false
+        self.queue = None
+        return true
+    }
+
     /// The ring's slot the next frame writes, once the GPU is done with the frame that used it
     /// three frames before: up to three frames are in flight, and a fourth waits here.
     fn frame_slot(mut self): i64 {
@@ -379,7 +417,9 @@ struct Metal {
             unsafe {
                 if cmd.status() < apple.MTL_COMMAND_BUFFER_COMPLETED {
                     const since = if self.trace { trace_clock() } else { 0 }
+                    const asked = apple.media_time()
                     cmd.waitUntilCompleted()
+                    self.waited += apple.media_time() - asked
                     _ = trace_step(self.trace, "ring_wait", since, " slot={self.slot}")
                 }
             }
@@ -630,6 +670,15 @@ struct MetalTarget {
         self.blur = [None, None]
     }
 
+    /// Lets go of the layers' surfaces and the blur's.
+    fn let_go(mut self) {
+        for i in 0..self.layers.len {
+            self.layers[i] = None
+        }
+        self.blur = [None, None]
+        self.blur_result = -1
+    }
+
     /// After a frame: a layer's surface and the blur's are let go when no frame has drawn in
     /// them for a second, as after a dialog closes, since each can be as large as the window.
     /// Each has its own time, so that one still drawn in doesn't keep the others.
@@ -751,7 +800,6 @@ fn open_metal(): Result<Device> {
     const device = apple.system_default_device() ?? return error("there is no Metal device")
     since = trace_step(trace, "metal_device", since)
     unsafe {
-        const queue = device.newCommandQueue() ?? return error("cannot make a Metal command queue")
         const sd = apple.MTLSamplerDescriptor.new()
         sd.setMinFilter(apple.MTL_FILTER_LINEAR)
         sd.setMagFilter(apple.MTL_FILTER_LINEAR)
@@ -771,7 +819,7 @@ fn open_metal(): Result<Device> {
         since = trace_step(trace, "metal_objects", since)
         const library = metal_library(device)
         _ = trace_step(trace, "metal_library", since, " loaded={library != None}")
-        const m = shared mut Metal { device: device, queue: queue, functions: functions, sampler: sampler, dummy: dummy, library: library }
+        const m = shared mut Metal { device: device, functions: functions, sampler: sampler, dummy: dummy, library: library }
         return Device { name: name, software: false, handle: shared Handle { ptr: null }, metal: m }
     }
 }
@@ -805,7 +853,7 @@ fn metal_encode(metal: shared mut Metal, t: shared mut MetalTarget, color: apple
     }
     const clips = metal.frame_buffer(1, frame.clips)?
     unsafe {
-        const cmd = metal.queue.commandBuffer()
+        const cmd = metal.queue_now()?.commandBuffer()
         // The atlases' new tiles first, which the GPU copies after the frames before have read
         // the atlases.
         metal.encode_blits(cmd)

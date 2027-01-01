@@ -13,4 +13,5 @@ ok      a caret that blinks shows and hides, and is whole again after a key
 not in front: none
 in front again: quad 23 22 1 20 fill=#366ffbff
 ok      a window that is not in front draws no caret
-3 passed, 0 failed
+ok      a caret left alone stops blinking, and stays shown
+4 passed, 0 failed
