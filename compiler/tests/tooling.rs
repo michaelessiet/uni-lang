@@ -1385,6 +1385,8 @@ fn ui_host_for_each_system() {
     assert!(!ios.contains("std_ui__place_traffic_lights") && !ios.contains("AppKit") && !ios.contains("OBJC_CLASS_$_NSWindow"));
     assert!(ios.contains("UIApplicationMain") && ios.contains("\\\"UIKit\\\"") && ios.contains("\\\"Foundation\\\"") && ios.contains("\\\"Metal\\\""));
     assert!(!ios.contains("the iOS window host is not built yet"));
+    // The keyboard corrects, predicts and composes through the view's `UITextInput`.
+    assert!(ios.contains("\"UITextInput\"") && ios.contains("\"setMarkedText:selectedRange:\"") && ios.contains("\"replaceRange:withText:\""));
 }
 
 /// A project's `assets` folder: read by path under `uni run`, from the folder so that a change

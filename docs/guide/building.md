@@ -193,8 +193,8 @@ and start no other process, so on iOS:
   does not: there `watch.open` returns an `Err`;
 - `ui.run` runs UIKit's loop and does not return, as an iOS app's end is the system's: the
   window is the scene's, drawn with Metal as on macOS, and takes touches, the keyboard's text
-  (not yet an input method's composition), the safe area and dark mode (`host.ios.uni`). It needs
-  an app bundle, which `uni build --app` makes for the simulator (below).
+  with its corrections, predictions, dictation and input methods (`UITextInput`), the safe area and
+  dark mode (`host.ios.uni`). It needs an app bundle, which `uni build --app` makes for the simulator (below).
 
 A simulator build runs on a booted simulator with `simctl` (`xcrun simctl list devices` names
 the ones installed):
