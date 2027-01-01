@@ -6437,7 +6437,8 @@ struct Runtime {
             self.pressed = ""
             return
         }
-        if bar_down(mut self, x, y) {
+        // A finger goes past a scroll bar, which is thinner than it, to what it meant.
+        if self.touch.touches.len == 0 && bar_down(mut self, x, y) {
             self.pressed = ""
             return
         }
