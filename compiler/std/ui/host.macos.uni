@@ -3712,39 +3712,6 @@ fn doc_range(doc: InputDocument, start: i64, end: i64): apple.NSRange {
     return apple.NSRange { location: base + a, length: if b > a { b - a } else { 0 } }
 }
 
-/// The byte of the document's text at a UTF-16 unit of the whole document: its start before
-/// it, its end after it.
-fn doc_byte(doc: InputDocument, units: u64): i64 {
-    const base = doc.base_units as u64
-    if units <= base {
-        return 0
-    }
-    return byte_at_utf16(doc.text, units - base)
-}
-
-/// The UTF-16 units of `s` before byte `at`.
-fn utf16_at(s: str, at: i64): u64 {
-    const end = char_floor(s, if at < 0 { 0 } else if at > s.len { s.len } else { at })
-    return utf16_len(s[0..end])
-}
-
-/// The byte of `s` where its UTF-16 unit `units` is, or its end; inside a surrogate pair, the
-/// character's start.
-fn byte_at_utf16(s: str, units: u64): i64 {
-    var n: u64 = 0
-    var at = 0
-    for c in s.chars() {
-        const w: u64 = if (c as u32) >= 0x10000 { 2 } else { 1 }
-        if n + w > units {
-            return at
-        }
-        n += w
-        const u = c as u32
-        at += if u < 0x80 { 1 } else if u < 0x800 { 2 } else if u < 0x10000 { 3 } else { 4 }
-    }
-    return at
-}
-
 /// `a + b`, without passing `NSNotFound`.
 fn add_units(a: u64, b: u64): u64 {
     if b > apple.NS_NOT_FOUND - a {
@@ -3783,14 +3750,6 @@ fn command_chord(name: str): str {
     }
 }
 
-fn utf16_len(s: str): u64 {
-    var n: u64 = 0
-    for c in s.chars() {
-        n += if (c as u32) >= 0x10000 { 2 } else { 1 }
-    }
-    return n
-}
-
 /// Whether the focus is on a text field that takes typing.
 /// Gives the pointer the shape of what is under it.
 fn show_cursor(h: shared mut Host) {
@@ -3823,24 +3782,6 @@ fn editing(rt: Runtime): bool {
         return f.change >= 0 && !f.style.disabled
     }
     return (f.kind == TextField || f.kind == TextArea) && f.change >= 0 && !f.style.disabled
-}
-
-/// The caret of the focused field, in the window.
-fn caret_rect(mut rt: Runtime): Rect {
-    const f = find(rt.tree, rt.focus) ?? return Rect {}
-    if f.kind == Editor {
-        return editor_caret(mut rt, f)
-    }
-    if f.kind == Terminal {
-        return terminal_caret(mut rt, f)
-    }
-    if f.kind != TextField && f.kind != TextArea {
-        return Rect {}
-    }
-    const st = rt.field_state(f)
-    const v = rt.field_view(f)
-    const c = v.layout.caret(if v.placeholder { 0 } else { caret_offset(f, st) }, st.sel.upstream)
-    return Rect { x: v.x + c.x, y: v.y + c.y, width: 1, height: c.height }
 }
 
 /// After input: the view built again, and a frame to draw.
