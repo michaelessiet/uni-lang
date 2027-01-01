@@ -419,7 +419,7 @@ and `d.next()` gives each whole event, with `d.last_id()` and `d.retry_ms()` for
 
 | | |
 |---|---|
-| `http.websocket(url, timeout_ms = 30000): Task<Result<WebSocket>>` | Opens a `ws://` or `wss://` connection; connecting and both handshakes together may take `timeout_ms` |
+| `http.websocket(url, timeout_ms = 30000, headers = {}): Task<Result<WebSocket>>` | Opens a `ws://` or `wss://` connection; connecting and both handshakes together may take `timeout_ms`. `headers`, a `Map<String, String>`, go with the handshake, such as the `origin` a server asks for |
 | `ws.receive(): Task<Result<Message?>>` | The next message; `None` once the connection has closed. Pings are answered |
 | `ws.send(text)`, `ws.send_bytes(data)`, `ws.ping()` | Tasks |
 | `ws.close(code = 1000)` | Starts the closing handshake, for every copy; it takes `ws`. The connection closes when the handshake ends, or when the last copy is dropped |

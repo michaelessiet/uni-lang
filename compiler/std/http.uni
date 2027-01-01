@@ -2229,8 +2229,9 @@ async fn accept_websocket(conn: net.Conn, req: Request, cfg: Config): Result<Web
 
 /// Opens a WebSocket to a `ws://` or `wss://` URL. Connecting, the TLS handshake and the
 /// WebSocket handshake together may take `timeout_ms`; the response to the handshake may be
-/// at most 64 KiB.
-pub async fn websocket(url: str, timeout_ms: i64 = 30000): Result<WebSocket> {
+/// at most 64 KiB. `headers` go with the handshake, such as the `origin` a server asks for or an
+/// `authorization`; the ones the handshake is made of cannot be given.
+pub async fn websocket(url: str, timeout_ms: i64 = 30000, headers: Map<String, String> = Map<String, String>.new()): Result<WebSocket> {
     const secure = url.starts_with("wss://")
     if !secure && !url.starts_with("ws://") {
         return error("cannot open {url}: the URL must start with ws:// or wss://")
@@ -2239,12 +2240,13 @@ pub async fn websocket(url: str, timeout_ms: i64 = 30000): Result<WebSocket> {
     const skip = if secure { 3 } else { 2 }
     const http_url = "{scheme}{url[skip..url.len]}"
     const u = parse_url(http_url)?
+    const more = handshake_headers(headers)?
     const proxy = proxy_for(u)
     const deadline = time.now_ms() + timeout_ms
     const limits = Client { connect_timeout_ms: timeout_ms, tls_timeout_ms: timeout_ms, timeout_ms: timeout_ms }
     const conn = await open(u, proxy, limits, deadline)?
     const key = encoding.base64(crypto.random_bytes(16))
-    const hello = "GET {u.target} HTTP/1.1\r\nhost: {u.host_header}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: {key}\r\nsec-websocket-version: 13\r\nuser-agent: uni\r\n\r\n"
+    const hello = "GET {u.target} HTTP/1.1\r\nhost: {u.host_header}\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-key: {key}\r\nsec-websocket-version: 13\r\n{more}\r\n"
     // On an error the connection is dropped, which closes it.
     await conn.with_timeout(left_of(deadline, timeout_ms)?).write(hello)?
     var buf = List<u8>.new()
@@ -2259,15 +2261,34 @@ pub async fn websocket(url: str, timeout_ms: i64 = 30000): Result<WebSocket> {
         buf.extend(part)
     }
     const end = find_blank(buf, 0)
-    var headers = Map<String, String>.new()
-    const status_line = parse_head(String.from_utf8_lossy(buf[0..end]), mut headers)?
-    const accepted = headers.get("sec-websocket-accept") ?? ""
+    var answered = Map<String, String>.new()
+    const status_line = parse_head(String.from_utf8_lossy(buf[0..end]), mut answered)?
+    const accepted = answered.get("sec-websocket-accept") ?? ""
     if !status_line.contains(" 101") || accepted != ws_accept_key(key) {
         return error("cannot open {url}: the server refused the WebSocket: {status_line}")
     }
     var state = SocketState {}
     state.buf.extend(buf[end + 4..buf.len])
     return WebSocket { conn: conn.with_timeout(timeout_ms), client: true, state: Mutex.new(state) }
+}
+
+/// A program's own headers as lines of a WebSocket's handshake, with the user agent unless it is
+/// among them; an error for one that the handshake is made of.
+fn handshake_headers(headers: Map<String, String>): Result<String> {
+    var head = String.new()
+    var agent = false
+    for name, value in headers {
+        const n = name.to_lower()
+        if ["host", "upgrade", "connection", "content-length", "transfer-encoding"].contains(n) || n.starts_with("sec-websocket-") {
+            return error("the header `{n}` belongs to the WebSocket's handshake")
+        }
+        header_line(mut head, n, value)?
+        agent = agent || n == "user-agent"
+    }
+    if !agent {
+        head.push("user-agent: uni\r\n")
+    }
+    return head
 }
 
 // ---------- the client ----------
