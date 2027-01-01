@@ -1238,7 +1238,7 @@ pub struct Device {
             cmd.presentDrawable(drawable)
             cmd.commit()
             m.committed(cmd)
-            _ = trace_step(m.trace, "commit", since)
+            _ = trace_step(m.trace, "commit", since, " held_kb={if m.trace { m.device.currentAllocatedSize() / 1024 } else { 0 }}")
         }
         return frame.stats
     }

@@ -53,13 +53,18 @@ pub struct Painter {
 
     /// A circle around `cx`, `cy`, filled; or with `stroke`, its edge that wide.
     pub fn circle(mut self, cx: f64, cy: f64, radius: f64, color: Color, stroke: f64 = 0, opacity: f64 = 1) {
+        if stroke > 0 {
+            // A box as round as it is wide, of which only the border shows. Translucent, it needs
+            // no layer the size of the window, as the triangles of a stroke do.
+            const r = radius + stroke / 2
+            if r > 0 {
+                self.marks.push(Ring(Rect { x: cx - r, y: cy - r, width: 2 * r, height: 2 * r }, color, math.min(stroke, r), opacity))
+            }
+            return
+        }
         var path = vector.Path {}
         path.circle(cx, cy, radius)
-        if stroke > 0 {
-            self.stroke(path, color, width: stroke, opacity: opacity)
-        } else {
-            self.fill(path, color, opacity: opacity)
-        }
+        self.fill(path, color, opacity: opacity)
     }
 
     /// A path (`vector.Path`), filled by the non-zero rule.
@@ -124,6 +129,8 @@ struct NoteLine {
 /// What a painter painted, from the top left of its box.
 enum Mark {
     Box(rect: Rect, color: Color, radius: f64, opacity: f64)
+    /// The edge of the circle that fills `rect`, `width` wide.
+    Ring(rect: Rect, color: Color, width: f64, opacity: f64)
     /// `flat`: drawn translucent as it is, without a layer (`Fill`, not `Path`).
     Shape(mesh: vector.Mesh, color: Color, opacity: f64, flat: bool)
     Label(text: String, x: f64, y: f64, color: Color, size: f64, weight: i64, align: TextAlign)
@@ -173,6 +180,7 @@ fn paint_canvas(mut rt: Runtime, n: Node, radius: f64, mut scene: Scene) {
     for m in p.marks {
         match m {
             Box(b, color, round, opacity) => scene.commands.push(Quad(Rect { x: x + b.x, y: y + b.y, width: b.width, height: b.height }, mix(resolve(t, color), opacity), None, 0, round))
+            Ring(b, color, width, opacity) => scene.commands.push(Quad(Rect { x: x + b.x, y: y + b.y, width: b.width, height: b.height }, None, Some(mix(resolve(t, color), opacity)), width, b.width / 2))
             Shape(mesh, color, opacity, flat) => {
                 const moved = mesh.translate(x, y)
                 const b = moved.bounds

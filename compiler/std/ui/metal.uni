@@ -612,10 +612,10 @@ struct MetalTarget {
     blur_factor: f32 = 1
     blur_w: f32 = 0
     blur_h: f32 = 0
-    /// Whether the frame being encoded draws in a layer's surface or blurs, and when one last
-    /// did, in milliseconds.
-    used: bool = false
-    used_ms: i64 = 0
+    /// For each layer's surface, and last for the blur's: whether the frame being encoded draws
+    /// in it, and when one last did, in milliseconds.
+    used: List<bool> = [false, false, false, false, false, false, false, false, false]
+    used_ms: List<i64> = [0, 0, 0, 0, 0, 0, 0, 0, 0]
 
     /// Gives its textures to another size.
     fn resize(mut self, width: i64, height: i64) {
@@ -630,19 +630,23 @@ struct MetalTarget {
         self.blur = [None, None]
     }
 
-    /// After a frame: the layers' surfaces and the blur's are let go when no frame has drawn
-    /// in them for a second, as after a dialog closes, since each is as large as the window.
+    /// After a frame: a layer's surface and the blur's are let go when no frame has drawn in
+    /// them for a second, as after a dialog closes, since each can be as large as the window.
+    /// Each has its own time, so that one still drawn in doesn't keep the others.
     fn after_frame(mut self) {
         const now = time.now_ms()
-        if self.used {
-            self.used = false
-            self.used_ms = now
-        } else if now - self.used_ms > 1000 {
-            for i in 0..self.layers.len {
-                self.layers[i] = None
+        for i in 0..self.used.len {
+            if self.used[i] {
+                self.used[i] = false
+                self.used_ms[i] = now
+            } else if now - self.used_ms[i] > 1000 {
+                if i < self.layers.len {
+                    self.layers[i] = None
+                } else {
+                    self.blur = [None, None]
+                    self.blur_result = -1
+                }
             }
-            self.blur = [None, None]
-            self.blur_result = -1
         }
     }
 }
@@ -918,7 +922,7 @@ fn metal_surface(metal: shared mut Metal, t: shared mut MetalTarget, color: appl
     if i < 1 || i > MAX_LAYERS {
         return error("there is no surface {i}")
     }
-    t.used = true
+    t.used[i - 1] = true
     if const s = t.layers[i - 1] {
         return s.copy()
     }
@@ -927,12 +931,23 @@ fn metal_surface(metal: shared mut Metal, t: shared mut MetalTarget, color: appl
     return s
 }
 
-fn metal_blur_texture(metal: shared mut Metal, t: shared mut MetalTarget, i: i64): Result<apple.MTLTexture> {
-    t.used = true
+/// The blur's surface `i`, at least `w` by `h`: as large as the largest blur lately drawn needs,
+/// which is half of what it blurs, and less than the window.
+fn metal_blur_texture(metal: shared mut Metal, t: shared mut MetalTarget, i: i64, w: i64, h: i64): Result<apple.MTLTexture> {
+    t.used[t.layers.len] = true
+    var wide = (w + 63) / 64 * 64
+    var tall = (h + 63) / 64 * 64
     if const s = t.blur[i] {
-        return s.copy()
+        unsafe {
+            const has = (s.width() as i64, s.height() as i64)
+            if has.0 >= w && has.1 >= h {
+                return s.copy()
+            }
+            wide = most(wide, has.0)
+            tall = most(tall, has.1)
+        }
     }
-    const s = metal.texture(t.format, t.width, t.height, apple.MTL_STORAGE_PRIVATE, true)?
+    const s = metal.texture(t.format, wide, tall, apple.MTL_STORAGE_PRIVATE, true)?
     t.blur[i] = s.copy()
     return s
 }
@@ -969,7 +984,6 @@ fn metal_blur(metal: shared mut Metal, t: shared mut MetalTarget, mut run: Metal
     if x1 <= x0 || y1 <= y0 {
         return
     }
-    const b = [metal_blur_texture(metal, t, 0)?, metal_blur_texture(metal, t, 1)?]
     var factor = 1
     var dev = r[4]
     while dev > 3.0 && factor < 16 {
@@ -982,6 +996,7 @@ fn metal_blur(metal: shared mut Metal, t: shared mut MetalTarget, mut run: Metal
     const scale: f32 = if factor == 1 { 1 } else { 2 }
     var cw = if factor == 1 { w } else { (w + 1) / 2 }
     var ch = if factor == 1 { h } else { (h + 1) / 2 }
+    const b = [metal_blur_texture(metal, t, 0, cw, ch)?, metal_blur_texture(metal, t, 1, cw, ch)?]
     metal_blur_pass(metal, mut run, P_COPY, s, b[0], cw, ch, [x0 as f32, y0 as f32, scale, scale], [x0 as f32, y0 as f32, x1 as f32, y1 as f32])
     var done = if factor == 1 { 1 } else { 2 }
     while done < factor {

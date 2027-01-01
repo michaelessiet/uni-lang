@@ -324,6 +324,24 @@ test "the kitchen sink: its scene, then drawn" {
     app.expect_png("{GOLDEN}/ui_kitchen_sink.png")
 }
 
+struct Dimmed implements ui.Component {
+    fn view(self): ui.View<Dimmed> {
+        return Window("Dimmed", width: 200, height: 120) {
+            Text("A line", opacity: 0.6)
+            Row(width: 40, height: 20, background: Accent, opacity: 0.5)
+            Canvas("", paint: (mut p) => p.circle(20, 20, 10, Muted, stroke: 2, opacity: 0.3), width: 40, height: 40)
+        }
+    }
+}
+
+test "what is dimmed alone takes no layer" {
+    var app = ui.testing.start(Dimmed {}, width: 200, height: 120)
+    var frame = gpu.Frame.new(200, 120)
+    ui.draw(app.paint(), mut frame)
+    frame.finish()
+    assert frame.stats.layers == 0 && frame.stats.passes == 1
+}
+
 test "every command of a scene, by hand" {
     var scene = ui.Scene {}
     const r = ui.Rect { x: 10, y: 10, width: 60, height: 40 }
