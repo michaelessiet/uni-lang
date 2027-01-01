@@ -748,6 +748,8 @@ struct Style {
     /// Whether what is in it with `hover_only` shows while the pointer is over it.
     hover_group: bool = false
     hover_only: bool = false
+    /// Where a row scrolls it across, it stays (`.stays_across`).
+    stays_across: bool = false
     /// Tab stops at it once, and the arrow keys move between the controls inside
     /// (`.focus_group()`).
     focus_group: bool = false
@@ -2236,6 +2238,16 @@ pub struct View<S> {
     pub fn shown_on_hover(own self): View<S> {
         var v = self
         v.style.hover_only = true
+        return v
+    }
+
+    /// Keeps this view where it is as the row around it that scrolls across
+    /// (`Row(scroll: true)`) moves the rest: the line numbers beside code, the first column of a
+    /// wide table. What scrolls goes under what comes after it, so the view that stays comes
+    /// after it in a `Stack`, with a background of its own.
+    pub fn stays_across(own self): View<S> {
+        var v = self
+        v.style.stays_across = true
         return v
     }
 
@@ -4075,7 +4087,7 @@ struct Boxes {
     /// Gives `n` and the nodes under it their frames in the window, `x` and `y` being where the
     /// root of their layout tree is.
     /// The content of a scroll view is moved up by how far it is scrolled (`scroll`).
-    fn place(self, mut n: Node, x: f64, y: f64, scroll: Map<String, f64>, scroll_x: Map<String, f64>) {
+    fn place(self, mut n: Node, x: f64, y: f64, scroll: Map<String, f64>, scroll_x: Map<String, f64>, across: f64 = 0) {
         if const id = self.ids.get(n.path) {
             const f = self.tree.absolute_frame(id)
             n.frame = Rect { x: x + f.x, y: y + f.y, width: f.width, height: f.height }
@@ -4089,7 +4101,13 @@ struct Boxes {
         const dx = if n.style.scroll_x { scroll_x.get(n.path) ?? 0.0 } else { 0.0 }
         for mut c in n.children {
             if !is_layer(c.kind) {
-                self.place(mut c, x - dx, y - dy, scroll, scroll_x)
+                // What stays is moved back by as far as the row around it moved it.
+                const moved = if n.style.scroll_x { dx } else { across }
+                if c.style.stays_across {
+                    self.place(mut c, x - dx + moved, y - dy, scroll, scroll_x)
+                } else {
+                    self.place(mut c, x - dx, y - dy, scroll, scroll_x, across: moved)
+                }
             }
         }
     }

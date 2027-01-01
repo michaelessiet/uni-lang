@@ -3,3 +3,5 @@ scrolled across by 200: true
 no further than its last chip: true
 the chip scrolled into view is pressed: true
 a row that fits doesn't move: true
+the words went across, and their number stayed: true
+down the list too: true
