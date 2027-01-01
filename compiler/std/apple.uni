@@ -1451,6 +1451,8 @@ pub extern objc class MTLDevice: NSObject {
     fn newBufferWithLength_options(self, length: u64, options: u64): MTLBuffer?
     fn newSamplerStateWithDescriptor(self, desc: MTLSamplerDescriptor): MTLSamplerState?
     fn hasUnifiedMemory(self): bool
+    /// The bytes of every buffer and texture made with the device and not let go of yet.
+    fn currentAllocatedSize(self): u64
 }
 
 pub extern objc class MTLLibrary: NSObject {
