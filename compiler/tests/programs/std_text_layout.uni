@@ -59,6 +59,14 @@ fn main(): Result<void> {
     show("one line at most, no wrap", setter.layout(pangram, body, text.Options { width: 120, wrap: false }))
     show("cut without an ellipsis", setter.layout(pangram, body, text.Options { width: 120, max_lines: 1, ellipsis: "" }))
     show("an ellipsis of three dots", setter.layout(pangram, body, text.Options { width: 120, max_lines: 1, ellipsis: "..." }))
+    // What stays at the end, after the ellipsis: whole while it fits, then as much as does.
+    const path = "~/Code/projects/orchard"
+    for w in [400.0, 150.0, 90.0, 50.0, 10.0] {
+        show("its last part stays, {w}", setter.layout(path, body, text.Options { width: w, wrap: false, keep_end: 8 }))
+    }
+    show("the end of hebrew stays", setter.layout("שלום עולם שלום עולם", body, text.Options { width: 100, wrap: false, keep_end: 4 }))
+    const cut = setter.layout(path, body, text.Options { width: 90, wrap: false, keep_end: 8 })
+    print("a click on its end is at {cut.hit(86, 8).offset}, and its caret at {cut.caret(path.len).x:.2}")
 
     // Alignment.
     for a in [text.Align.Start, text.Align.Center, text.Align.End, text.Align.Right] {
