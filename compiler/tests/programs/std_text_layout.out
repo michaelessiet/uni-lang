@@ -53,6 +53,32 @@ an ellipsis of three dots: 84.91 x 21.79, baseline 17.10, truncated
   [0, 10) x 0.00 w 84.91 top 0.00 h 21.79 base 17.10 hard cut "The quick"
     font 0 span 0 ltr x 0.00 w 72.05 9 glyphs "The quick"
     font 0 span 0 ltr x 72.05 w 12.86 3 glyphs ellipsis
+its last part stays, 400.0: 184.38 x 21.79, baseline 17.10
+  [0, 23) x 0.00 w 184.38 top 0.00 h 21.79 base 17.10 hard "~/Code/projects/orchard"
+    font 0 span 0 ltr x 0.00 w 184.38 23 glyphs "~/Code/projects/orchard"
+its last part stays, 150.0: 146.80 x 21.79, baseline 17.10, truncated
+  [0, 23) x 0.00 w 146.80 top 0.00 h 21.79 base 17.10 hard cut "~/Code/projects/orchard"
+    font 0 span 0 ltr x 0.00 w 69.55 8 glyphs "~/Code/p"
+    font 0 span 0 ltr x 69.55 w 12.66 1 glyphs ellipsis
+    font 0 span 0 ltr x 82.21 w 64.59 8 glyphs "/orchard"
+its last part stays, 90.0: 86.40 x 21.79, baseline 17.10, truncated
+  [0, 23) x 0.00 w 86.40 top 0.00 h 21.79 base 17.10 hard cut "~/Code/projects/orchard"
+    font 0 span 0 ltr x 0.00 w 9.15 1 glyphs "~"
+    font 0 span 0 ltr x 9.15 w 12.66 1 glyphs ellipsis
+    font 0 span 0 ltr x 21.81 w 64.59 8 glyphs "/orchard"
+its last part stays, 50.0: 47.65 x 21.79, baseline 17.10, truncated
+  [0, 23) x 0.00 w 47.65 top 0.00 h 21.79 base 17.10 hard cut "~/Code/projects/orchard"
+    font 0 span 0 ltr x 0.00 w 12.66 1 glyphs ellipsis
+    font 0 span 0 ltr x 12.66 w 34.99 4 glyphs "hard"
+its last part stays, 10.0: 12.66 x 21.79, baseline 17.10, truncated
+  [0, 23) x 0.00 w 12.66 top 0.00 h 21.79 base 17.10 hard cut ""
+    font 0 span 0 ltr x 0.00 w 12.66 1 glyphs ellipsis
+the end of hebrew stays: 95.70 x 21.79, baseline 17.10, truncated
+  [0, 35) x 4.30 w 95.70 top 0.00 h 21.79 base 17.10 rtl hard cut "שלום עולם שלום עולם"
+    font 3 span 0 rtl x 4.30 w 33.60 4 glyphs "עולם"
+    font 0 span 0 rtl x 37.90 w 12.66 1 glyphs ellipsis
+    font 3 span 0 rtl x 50.56 w 49.44 6 glyphs "שלום ע"
+a click on its end is at 23, and its caret at 86.40
 Start in 200: 134.26 x 21.79, baseline 17.10
   [0, 18) x 0.00 w 134.26 top 0.00 h 21.79 base 17.10 hard "Hello there, world"
     font 0 span 0 ltr x 0.00 w 134.26 18 glyphs "Hello there, world"

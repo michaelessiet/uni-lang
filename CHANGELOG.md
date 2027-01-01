@@ -17,6 +17,8 @@ A pull request that a program could notice adds a line under "Unreleased".
   `ui.Pinch` says where its view is.
 - A `ui` `Text` of code takes the theme's colours for its pieces with `.highlighted(pieces)`, as an
   editor's text does from a highlighter, for far less than a `Span` for each piece.
+- A `ui` `Text` on one line can be cut short before its last characters, `keeps_end: n`, as a path
+  that keeps its last part whole; `text.Options` has `keep_end` for it.
 
 ## 0.2.0
 

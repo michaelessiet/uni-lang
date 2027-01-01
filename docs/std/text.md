@@ -105,6 +105,7 @@ index, which the runs refer to. `text.Rich` makes a text and its spans a piece a
 | `direction` | `Auto` | Each paragraph's direction: from its first strong character, or `Ltr`, `Rtl` |
 | `max_lines` | 0 | At most this many lines (0 for no limit); the last ends with `ellipsis` |
 | `ellipsis` | `"…"` | What ends text cut short; `"..."` when no font has `…`; empty to cut without one |
+| `keep_end` | 0 | How many characters at the end of a line that does not wrap stay when it is cut short: the ellipsis stands before them (`~/Co…/orchard`), and fewer stay where there is not room for all |
 | `wrap` | `true` | Without it, lines end only at line breaks in the text, and one wider than `width` is cut short |
 | `line_height` | 0 | Each line's height as a multiple of the size of the text on it; 0 for the fonts' own |
 | `scale` | 0 | Device pixels per unit: when not 0, the space above and below each baseline is rounded up to whole device pixels, so that baselines fall on pixels |
@@ -129,7 +130,9 @@ index, which the runs refer to. `text.Rich` makes a text and its spans a piece a
    four of its font's spaces apart, and draws nothing; other control characters take no room.
 4. **Cut short.** Past `max_lines`, or past `width` when lines do not wrap, the last line kept
    backs off a grapheme at a time until the ellipsis fits after it, and ends with the ellipsis
-   in the paragraph's direction: at the right of English, the left of Hebrew.
+   in the paragraph's direction: at the right of English, the left of Hebrew. With `keep_end`, a
+   line that does not wrap backs off before its last characters instead, and they follow the
+   ellipsis.
 5. **Order.** Each line's runs are put in visual order with `visual_runs`, pieces of a
    right-to-left run reversed; where a line cuts a piece at a glyph that is unsafe to break
    before, that part is shaped again with the line as its context.
