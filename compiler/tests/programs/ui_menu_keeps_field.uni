@@ -1,0 +1,60 @@
+// uni: test
+// A menu opened with the pointer while a field is written in leaves the keyboard there: what is
+// typed after it goes into the field, and Return is the field's, not the menu button's.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state words: String = ""
+    @state sent: i64 = 0
+    @state model: String = "One"
+
+    fn view(self): ui.View<Page> {
+        return Column(gap: 8, padding: 8, width: 400) {
+            TextField(self.words, label: "message", on_change: (mut me, t) => me.words = t, on_submit: (mut me) => me.sent += 1)
+            MenuButton("Model", key: 3) {
+                MenuItem("One", on_click: (mut me) => me.model = "One")
+                MenuItem("Two", on_click: (mut me) => me.model = "Two")
+            }
+            Button("Other", on_click: (mut me) => me.sent += 10)
+        }
+    }
+}
+
+test "an item chosen with the pointer leaves the keyboard in the field" {
+    var t = ui.testing.start(Page {}, width: 420, height: 300)
+    t.type_text(label: "message", text: "a")
+    t.click(key: 3)
+    t.click(text: "Two")
+    assert t.root.model == "Two" && t.focused_label() == "message"
+    t.enter_text("b")
+    t.press("enter")
+    assert t.root.words == "ab" && t.root.sent == 1 && !t.exists(text: "Two")
+}
+
+test "so does a menu closed with nothing chosen, and its keys work while it is open" {
+    var t = ui.testing.start(Page {}, width: 420, height: 300)
+    t.type_text(label: "message", text: "a")
+    t.click(key: 3)
+    t.press("escape")
+    t.press("enter")
+    assert t.root.sent == 1 && !t.exists(text: "Two")
+    t.click(key: 3)
+    t.press("down")
+    t.press("down")
+    t.press("enter")
+    assert t.root.model == "Two" && t.root.sent == 1 && t.root.words == "a"
+}
+
+test "reached with Tab, a menu button has the keyboard, and so has one clicked with no field in use" {
+    var t = ui.testing.start(Page {}, width: 420, height: 300)
+    t.type_text(label: "message", text: "a")
+    t.press("tab")
+    assert t.focused_label() == "Model"
+    t.press("enter")
+    assert t.exists(text: "Two")
+    t.press("escape")
+    t.click(label: "Other")
+    t.click(key: 3)
+    assert t.focused_label() == "Model"
+}
