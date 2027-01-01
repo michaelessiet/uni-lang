@@ -160,6 +160,7 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.accessibility(role:, label:, value:, checked:, selected:, heading:, hidden:)` | What a screen reader is told the view is, where its kind does not say ([below](#accessibility)) |
 | `.focus_group()` | The controls inside are one stop for Tab, and the arrow keys move between them ([below](#focus-and-keys)) |
 | `.arriving()` | Words added to the end of the view's texts fade in one after another ([below](#motion)) |
+| `.at(x, y)` | Puts a child of a `Stack` at a point from the stack's top left corner, at its own size, as a card on a board or a pin on a map is; partly or wholly outside it too, where the stack cuts it to its box (`compiler/tests/programs/ui_board.uni`) |
 | `.animated(curve: Spring, delay: 0)` | Changes of position, size, opacity and background move instead of jumping |
 | `.transition(kind, leave:, curve:, delay: 0)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight`, `Offset(x, y)`, `Grow(scale)`, `Instant` |
 
@@ -1400,6 +1401,12 @@ Gestures are handlers on any view:
   the view, or a trackpad does on macOS: `phase`, `x` and `y` between the fingers, `scale`
   (2 is twice as far apart as they began) and `rotation` in radians, clockwise. A second
   finger over a view with `.on_pinch` stops what the first was doing: a pan is cancelled.
+- **`.on_wheel((mut s, w) => ...)`** is given a `ui.Wheel` as the wheel turns over the view, or
+  two fingers scroll a trackpad over it: `dx` and `dy`, how far to scroll (right and down when
+  positive), `x` and `y` in the window, `view`, where the view is in it, and `command`, whether
+  Command is held, when a wheel zooms by custom. It is for a view that moves its own content, as
+  a map or a board does. What scrolls inside it, and has more than it shows, takes the wheel
+  first. A `ui.Pinch` has `view` too, so that a zoom can keep the point between the fingers still.
 - **`.on_long_press(handler)`**, above.
 - **`.on_swipe(toward, handler, icon:, color:, moves:, mark:)`** runs its handler when the view is
   swiped `Right` or `Left`: two fingers across a trackpad on macOS, or one across a screen,
@@ -1893,6 +1900,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `pinch(x, y, from:, to:, turn:)`, `trackpad_pinch(x, y, scale, rotation:)` | Two fingers moving apart and turning; a trackpad's pinch |
 | `trackpad_swipe(dx, ..., dy:, ms:, lift:)`, `trackpad_swipe_at(x, y, dx, ...)`, `trackpad_swipe_on(dx, dy:)`, `trackpad_lift(x, y, cancelled:)` | Two fingers across a trackpad, which lift unless `lift: false`; the same fingers going on; and lifting |
 | `swiped(...)` | How far a swipe draws an element from its place, and whether lifting the fingers would run its handler |
+| `wheel_at(x, y, dx, dy, command:)` | The wheel, or a trackpad's two fingers, across and down over a point, with Command held or not: to `.on_wheel`, or else to what scrolls |
 | `set_safe_area(insets)`, `set_keyboard(height)` | The edges the system covers, and the on-screen keyboard |
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
 | `advance(ms, late:)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)`, `set_caret_blink(on)`, `set_layer_motion(on)`, `layouts()` | The window's clock, stepped in frames, or in one with `late`; `settle` runs it until nothing but a spinner moves and says how long that took |

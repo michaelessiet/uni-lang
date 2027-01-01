@@ -131,7 +131,11 @@ fn pad_step(mut rt: Runtime, x: f64, y: f64, dx: f64, dy: f64, phase: Phase) {
 
 /// Scrolls what is under a point: a row that scrolls across takes the sideways part, and then,
 /// where the movement is mostly sideways, nothing goes up or down.
-fn scroll_step(mut rt: Runtime, x: f64, y: f64, dx: f64, dy: f64, elastic: bool) {
+/// An element with `.on_wheel` takes it before what it is in scrolls.
+fn scroll_step(mut rt: Runtime, x: f64, y: f64, dx: f64, dy: f64, elastic: bool, command: bool = false) {
+    if (dx != 0 || dy != 0) && wheel_to(mut rt, x, y, -dx, -dy, command) {
+        return
+    }
     if dx != 0 && wheel_x(mut rt, x, y, -dx) && math.abs(dx) >= math.abs(dy) {
         return
     }

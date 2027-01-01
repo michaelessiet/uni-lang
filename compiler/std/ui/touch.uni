@@ -32,6 +32,21 @@ pub struct Pinch {
     pub scale: f64 = 1
     /// How far they have turned since it began, in radians, clockwise.
     pub rotation: f64 = 0
+    /// Where the element is in the window, to tell where in it the fingers are.
+    pub view: Rect = Rect {}
+}
+
+/// A turn of the wheel, or a scroll of a trackpad, over an element with `.on_wheel`.
+pub struct Wheel {
+    /// Where the pointer is, in the window, and where the element is.
+    pub x: f64 = 0
+    pub y: f64 = 0
+    pub view: Rect = Rect {}
+    /// How far to scroll, in points: right and down when positive.
+    pub dx: f64 = 0
+    pub dy: f64 = 0
+    /// Whether Command (Control elsewhere than on a Mac) is held: a wheel then zooms, by custom.
+    pub command: bool = false
 }
 
 /// How far in from each edge of the window the system covers it: a notch or the Dynamic
@@ -486,7 +501,7 @@ fn pad_pinch(mut rt: Runtime, x: f64, y: f64, scale_by: f64, rotate_by: f64, pha
 
 // ---- Gestures to handlers.
 
-enum GestureKind { Pans, Pinches, LongPresses, SwipesRight, SwipesLeft }
+enum GestureKind { Pans, Pinches, Wheels, LongPresses, SwipesRight, SwipesLeft }
 
 /// The innermost element with a handler for `kind` at a point, in the topmost layer that holds
 /// it; none behind a dialog.
@@ -525,6 +540,7 @@ fn gesture_in(n: Node, x: f64, y: f64, kind: GestureKind): String? {
     const slot = match kind {
         Pans => n.pan,
         Pinches => n.pinch,
+        Wheels => n.wheel,
         LongPresses => n.long_press,
         SwipesRight => n.swipe_right,
         SwipesLeft => n.swipe_left,
@@ -570,8 +586,38 @@ fn send_pinch(mut rt: Runtime, path: str, own p: Pinch) {
         return
     }
     const inst = rt.instances[n.owner].copy()
-    inst.pinch_in(n.pinch, p)
+    var at = p
+    at.view = n.frame
+    inst.pinch_in(n.pinch, at)
     rt.settle(n.owner)
+}
+
+/// The wheel turned over a point, by `dx` and `dy` (right and down are positive), for the
+/// innermost element there with `.on_wheel`, unless what scrolls inside it can. Whether one
+/// took it.
+fn wheel_to(mut rt: Runtime, x: f64, y: f64, dx: f64, dy: f64, command: bool): bool {
+    const path = gesture_target(rt, x, y, Wheels) ?? return false
+    if !command {
+        if const inner = scroll_at_layers(rt, x, y) {
+            if inner.starts_with(path) && (rt.scroll_max.get(inner) ?? 0.0) > 0.5 {
+                return false
+            }
+        }
+        if const inner = scroll_x_at(rt.tree, x, y) {
+            if inner.starts_with(path) && (rt.scroll_x_max.get(inner) ?? 0.0) > 0.5 {
+                return false
+            }
+        }
+    }
+    const n = find(rt.tree, path) ?? return false
+    if n.wheel < 0 || !rt.instances.contains(n.owner) {
+        return false
+    }
+    const inst = rt.instances[n.owner].copy()
+    inst.wheel_in(n.wheel, Wheel { x: x, y: y, view: n.frame, dx: dx, dy: dy, command: command })
+    rt.settle(n.owner)
+    scrolled_under(mut rt)
+    return true
 }
 
 fn pan_of(phase: Phase, x: f64, y: f64, start_x: f64, start_y: f64, samples: [(f64, f64, f64)]): Pan {

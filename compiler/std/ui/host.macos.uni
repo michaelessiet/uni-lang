@@ -2370,12 +2370,12 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
                     return
                 }
                 if !swiped {
-                    scroll_step(mut self.host.rt, p.x, p.y, dx, dy, elastic)
+                    scroll_step(mut self.host.rt, p.x, p.y, dx, dy, elastic, command: (event.modifierFlags() & apple.NS_FLAG_COMMAND) != 0)
                 }
             } else if event.momentumPhase() == 0 || !self.host.rt.swipe.coasting {
                 // A mouse's wheel, or what a trackpad scrolls on by after the fingers lift,
                 // which after a swipe is nothing.
-                scroll_step(mut self.host.rt, p.x, p.y, dx, dy, elastic)
+                scroll_step(mut self.host.rt, p.x, p.y, dx, dy, elastic, command: (event.modifierFlags() & apple.NS_FLAG_COMMAND) != 0)
             }
         }
         changed(self.host)
