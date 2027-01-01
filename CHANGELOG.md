@@ -7,6 +7,15 @@ do about it. The reasons are in [docs/decisions/](docs/decisions/README.md).
 
 A pull request that a program could notice adds a line under "Unreleased".
 
+## Unreleased
+
+### Added
+
+- A `ui` view can be put at a point of its `Stack` with `.at(x, y)`, partly or wholly outside it too,
+  and can take the wheel and a trackpad's two fingers itself (`.on_wheel`), told where it is and
+  whether Command is held: a board or a map that is moved and zoomed, made of ordinary views. A
+  `ui.Pinch` says where its view is.
+
 ## 0.2.0
 
 In testing as 0.2.0-rc.1. This is everything since 0.1.0, and the largest changes are:

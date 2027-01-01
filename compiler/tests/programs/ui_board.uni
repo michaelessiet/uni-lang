@@ -1,0 +1,95 @@
+// Views placed on a board (`Stack` and `.at`), moved by the wheel (`.on_wheel`) and made larger
+// by a pinch or the wheel with Command held.
+@experimental import ui
+@experimental import ui.testing
+
+struct Board implements ui.Component {
+    @state x: f64 = 0
+    @state y: f64 = 0
+    @state zoom: f64 = 1
+    @state from: f64 = 1
+    @state pressed: String = "nothing"
+    @state last: String = ""
+
+    fn view(self): ui.View<Board> {
+        return Window("Board", width: 400, height: 300) {
+            Row(grow: 1) {
+                Column(width: 100) {
+                    Text("Side")
+                }
+                Stack(grow: 1, key: 1) {
+                    Column(background: Surface)
+                    for i, name in ["One", "Two", "Far"] {
+                        const n = name.copy()
+                        Pressable(on_click: (mut me) => me.pressed = n.copy(), width: 80 * self.zoom, height: 40 * self.zoom) {
+                            Text(name)
+                        }
+                            .at(20 + 200 * (i as f64) * self.zoom - self.x, 30 - self.y)
+                    }
+                    Scroll(width: 60, height: 50, key: 9) {
+                        for i in 0..10 {
+                            Text("row {i}")
+                        }
+                    }
+                        .at(20 - self.x, 200 - self.y)
+                }
+                    .on_wheel((mut me, w) => me.wheel(w))
+                    .on_pinch((mut me, p) => me.pinch(p))
+            }
+        }
+    }
+
+    fn wheel(mut self, w: ui.Wheel) {
+        self.last = "{w.x:.0},{w.y:.0} in {w.view.x:.0},{w.view.y:.0} by {w.dx:.0},{w.dy:.0}{if w.command { " with Command" } else { "" }}"
+        if w.command {
+            self.zoom *= 1 - w.dy / 200
+        } else {
+            self.x += w.dx
+            self.y += w.dy
+        }
+    }
+
+    fn pinch(mut self, p: ui.Pinch) {
+        if p.phase == Began {
+            self.from = self.zoom
+        }
+        self.zoom = self.from * p.scale
+        self.last = "pinched at {p.x - p.view.x:.0},{p.y - p.view.y:.0} of it"
+    }
+}
+
+fn place(t: ui.Tester<Board>, name: str) {
+    const f = t.frame_of(text: name)
+    print("{name}: {f.x:.0},{f.y:.0} {f.width:.0} by {f.height:.0}")
+}
+
+fn main() {
+    var t = ui.testing.start(Board {})
+    for n in ["One", "Two", "Far"] {
+        place(t, n)
+    }
+    // Two fingers across and down move the board; what goes past its edge isn't over the side.
+    t.wheel_at(300, 100, 70, 10)
+    print(t.root.last)
+    place(t, "One")
+    t.click_at(60, 40)
+    print("pressed {t.root.pressed}, over the side")
+    t.click_at(110, 40)
+    print("pressed {t.root.pressed}, on the board")
+    // The scroll view on it takes the wheel while there is more in it, and the board elsewhere.
+    t.wheel_at(104, 200, 0, 20)
+    print("scrolled {t.scroll_offset(key: 9):.0}, the board at {t.root.x:.0},{t.root.y:.0}")
+    t.scroll_at(300, 100, -10)
+    print("the board at {t.root.x:.0},{t.root.y:.0}")
+    t.wheel_at(300, 100, 0, -100, command: true)
+    print("{t.root.last}: zoom {t.root.zoom:.2}")
+    place(t, "Two")
+    t.trackpad_pinch(200, 150, 2)
+    print("{t.root.last}: zoom {t.root.zoom:.2}")
+    // Cut to the board: a layer around what is on it.
+    for line in t.scene().split("\n") {
+        if line.trim().starts_with("layer") || line.trim().starts_with("end") {
+            print(line.trim())
+        }
+    }
+}

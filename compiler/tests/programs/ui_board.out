@@ -1,0 +1,16 @@
+One: 120,30 80 by 20
+Two: 320,30 80 by 20
+Far: 520,30 80 by 20
+300,100 in 100,0 by 70,10
+One: 50,20 80 by 20
+pressed nothing, over the side
+pressed One, on the board
+scrolled 20, the board at 70,10
+the board at 70,0
+300,100 in 100,0 by 0,-100 with Command: zoom 1.50
+Two: 350,30 120 by 20
+pinched at 100,150 of it: zoom 3.00
+layer clip=100 0 300 300
+layer clip=50 200 60 50
+end layer
+end layer

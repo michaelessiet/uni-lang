@@ -663,6 +663,8 @@ struct Style {
     /// As it is drawn on its way to a larger size: what it holds is cut to its box
     /// (`moved_node`).
     cut: bool = false
+    /// Where it goes in its `Stack`, from the stack's top left corner (`.at`).
+    at: (f64, f64)? = None
     /// A slider's range, step and value.
     min: f64 = 0
     max: f64 = 1
@@ -1118,6 +1120,8 @@ pub struct View<S> {
     pan: fn(mut S, own Pan)? = None
     pinch: fn(mut S, own Pinch)? = None
     long_press: fn(mut S)? = None
+    /// The handler of `.on_wheel`.
+    wheel: fn(mut S, own Wheel)? = None
     /// The handlers of `.on_swipe`, by which way.
     swipe_right: fn(mut S)? = None
     swipe_left: fn(mut S)? = None
@@ -2253,6 +2257,26 @@ pub struct View<S> {
         return v
     }
 
+    /// Runs `handler` as the wheel turns over this view, or two fingers scroll a trackpad over
+    /// it, and as what a trackpad scrolls on by after them goes on: for a view that moves its
+    /// own content, as a map or a board does. A scroll view inside it, or a row that scrolls
+    /// across, that holds the pointer and has more than it shows takes the wheel first.
+    pub fn on_wheel(own self, own handler: fn(mut S, own Wheel)): View<S> {
+        var v = self
+        v.wheel = handler
+        return v
+    }
+
+    /// Puts this child of a `Stack` at a point, from the stack's top left corner, at its own
+    /// size: a card on a board, a pin on a map. It may lie partly or wholly outside the stack,
+    /// at a point less than zero too; a stack with a child placed so cuts what it holds to its
+    /// box. Elsewhere than in a `Stack` it changes nothing.
+    pub fn at(own self, x: f64, y: f64): View<S> {
+        var v = self
+        v.style.at = Some((x, y))
+        return v
+    }
+
     /// Runs `handler` when a finger is held still on this view for half a second. The finger
     /// then taps nothing when it is lifted.
     pub fn on_long_press(own self, own handler: fn(mut S)): View<S> {
@@ -2470,6 +2494,7 @@ interface Instance {
     fn drop_in(self, slot: i64, own d: Dropped)
     fn pan_in(self, slot: i64, own p: Pan)
     fn pinch_in(self, slot: i64, own p: Pinch)
+    fn wheel_in(self, slot: i64, own w: Wheel)
     fn system_in(self, slot: i64, own s: System)
     fn drain(self): bool
     fn listen(self, log: shared mut EventLog)
@@ -2498,6 +2523,7 @@ struct Table<C> {
     visible: List<fn(mut C, own VisibleRows)> = []
     pans: List<fn(mut C, own Pan)> = []
     pinches: List<fn(mut C, own Pinch)> = []
+    wheels: List<fn(mut C, own Wheel)> = []
     systems: List<fn(mut C, own System)> = []
 }
 
@@ -2565,6 +2591,7 @@ struct Inst<C> implements Instance {
         self.table.drops.clear()
         self.table.pans.clear()
         self.table.pinches.clear()
+        self.table.wheels.clear()
         self.table.systems.clear()
         var inner = Node {}
         unsafe {
@@ -2605,6 +2632,12 @@ struct Inst<C> implements Instance {
     fn pinch_in(self, slot: i64, own p: Pinch) {
         unsafe {
             self.table.pinches[slot](mut self.at.*, p)
+        }
+    }
+
+    fn wheel_in(self, slot: i64, own w: Wheel) {
+        unsafe {
+            self.table.wheels[slot](mut self.at.*, w)
         }
     }
 
@@ -2808,9 +2841,10 @@ struct Node {
     drag_end: i64 = -1
     /// Its `.on_hover` handler.
     over: i64 = -1
-    /// Its `.on_pan`, `.on_pinch` and `.on_long_press` handlers.
+    /// Its `.on_pan`, `.on_pinch`, `.on_wheel` and `.on_long_press` handlers.
     pan: i64 = -1
     pinch: i64 = -1
+    wheel: i64 = -1
     long_press: i64 = -1
     /// Its `.on_swipe` handlers.
     swipe_right: i64 = -1
@@ -2981,6 +3015,10 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
     if v.pinch != None {
         cx.table.pinches.push(take(mut v.pinch)!)
         n.pinch = cx.table.pinches.len - 1
+    }
+    if v.wheel != None {
+        cx.table.wheels.push(take(mut v.wheel)!)
+        n.wheel = cx.table.wheels.len - 1
     }
     if v.long_press != None {
         cx.table.actions.push(take(mut v.long_press)!)
@@ -3676,7 +3714,11 @@ fn box_style(n: Node, stack: Align?): layout.Style {
         l.min_height = Points(0)
         l.shrink = 1
     }
-    if const a = stack {
+    if const p = if stack != None { n.style.at } else { None } {
+        l.position = Absolute
+        l.left = Points(p.0)
+        l.top = Points(p.1)
+    } else if const a = stack {
         l.position = Absolute
         match a {
             Start => {
@@ -7977,7 +8019,8 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
     // there is more than they show. A table's rows are cut to its corners, and a box growing under
     // `.animated` shows what it has room for so far.
     const clips = n.kind == List || n.kind == Scroll || n.style.scroll_x || (n.kind == Editor && n.children.len > 0) || (n.kind == Menu && (rt.scroll_max.get(n.path) ?? 0.0) > 0.5)
-    const cut = !clips && (n.style.cut || (n.style.table && radius > 0))
+    // So are a stack's with children placed by `.at`, which may lie outside it.
+    const cut = !clips && (n.style.cut || (n.style.table && radius > 0) || (n.kind == Stack && holds_placed(n)))
     if clips || cut {
         scene.commands.push(Layer(Some(r), radius, 1))
         rt.clips.push(r)
@@ -8065,6 +8108,16 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
     if faded {
         scene.commands.push(EndLayer)
     }
+}
+
+/// Whether a child of a stack is placed by `.at`.
+fn holds_placed(n: Node): bool {
+    for c in n.children {
+        if c.style.at != None {
+            return true
+        }
+    }
+    return false
 }
 
 /// A scroll view's or list's content fading at its top when it is scrolled down, and at its
@@ -9079,8 +9132,15 @@ pub struct Tester<C> {
     }
 
     pub fn scroll_at(mut self, x: f64, y: f64, dy: f64) {
+        self.wheel_at(x, y, 0, dy)
+    }
+
+    /// Turns the wheel over a point by `dx` and `dy` pixels, right and down when positive, as a
+    /// trackpad's two fingers do, with Command held or not: an element with `.on_wheel` there
+    /// takes it, or else what scrolls.
+    pub fn wheel_at(mut self, x: f64, y: f64, dx: f64, dy: f64, command: bool = false) {
         self.rt.pointer_move(x, y)
-        wheel(mut self.rt, x, y, dy)
+        scroll_step(mut self.rt, x, y, -dx, -dy, false, command: command)
         self.frame()
     }
 
