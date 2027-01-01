@@ -1,0 +1,4 @@
+ok      an item chosen with the pointer leaves the keyboard in the field
+ok      so does a menu closed with nothing chosen, and its keys work while it is open
+ok      reached with Tab, a menu button has the keyboard, and so has one clicked with no field in use
+3 passed, 0 failed
