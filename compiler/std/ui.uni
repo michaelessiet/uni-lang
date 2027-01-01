@@ -750,6 +750,8 @@ struct Style {
     /// Whether what is in it with `hover_only` shows while the pointer is over it.
     hover_group: bool = false
     hover_only: bool = false
+    /// Where a row scrolls it across, it stays (`.stays_across`).
+    stays_across: bool = false
     /// Tab stops at it once, and the arrow keys move between the controls inside
     /// (`.focus_group()`).
     focus_group: bool = false
@@ -2240,6 +2242,16 @@ pub struct View<S> {
     pub fn shown_on_hover(own self): View<S> {
         var v = self
         v.style.hover_only = true
+        return v
+    }
+
+    /// Keeps this view where it is as the row around it that scrolls across
+    /// (`Row(scroll: true)`) moves the rest: the line numbers beside code, the first column of a
+    /// wide table. What scrolls goes under what comes after it, so the view that stays comes
+    /// after it in a `Stack`, with a background of its own.
+    pub fn stays_across(own self): View<S> {
+        var v = self
+        v.style.stays_across = true
         return v
     }
 
@@ -4117,7 +4129,7 @@ struct Boxes {
     /// Gives `n` and the nodes under it their frames in the window, `x` and `y` being where the
     /// root of their layout tree is.
     /// The content of a scroll view is moved up by how far it is scrolled (`scroll`).
-    fn place(self, mut n: Node, x: f64, y: f64, scroll: Map<String, f64>, scroll_x: Map<String, f64>) {
+    fn place(self, mut n: Node, x: f64, y: f64, scroll: Map<String, f64>, scroll_x: Map<String, f64>, across: f64 = 0) {
         if const id = self.ids.get(n.path) {
             const f = self.tree.absolute_frame(id)
             n.frame = Rect { x: x + f.x, y: y + f.y, width: f.width, height: f.height }
@@ -4131,7 +4143,13 @@ struct Boxes {
         const dx = if n.style.scroll_x { scroll_x.get(n.path) ?? 0.0 } else { 0.0 }
         for mut c in n.children {
             if !is_layer(c.kind) {
-                self.place(mut c, x - dx, y - dy, scroll, scroll_x)
+                // What stays is moved back by as far as the row around it moved it.
+                const moved = if n.style.scroll_x { dx } else { across }
+                if c.style.stays_across {
+                    self.place(mut c, x - dx + moved, y - dy, scroll, scroll_x)
+                } else {
+                    self.place(mut c, x - dx, y - dy, scroll, scroll_x, across: moved)
+                }
             }
         }
     }
@@ -8262,6 +8280,11 @@ fn paint_field(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
 /// How long a caret that blinks shows, and how long it is then hidden.
 const CARET_BLINK_MS: f64 = 530
 
+/// How long a caret goes on blinking with nothing typed, clicked or moved to, in half turns:
+/// about ten seconds, after which it stays shown. Drawing a window twice a second keeps the
+/// processor and the GPU from resting, and the GPU's memory held, for as long as it is open.
+const CARET_TURNS = 20
+
 /// Whether the caret of the focused field or editor is drawn now: not in a window that is not
 /// in front, and, where carets blink, for the first half of each turn since something was
 /// last typed or clicked or the focus moved.
@@ -8272,7 +8295,8 @@ fn caret_shown(rt: Runtime): bool {
     if !rt.caret_blinks {
         return true
     }
-    return (((rt.now - rt.caret_since) / CARET_BLINK_MS) as i64) % 2 == 0
+    const turn = ((rt.now - rt.caret_since) / CARET_BLINK_MS) as i64
+    return turn >= CARET_TURNS || turn % 2 == 0
 }
 
 /// Whether a caret that blinks is in the window: the focus is in a field or an editor.
@@ -8285,12 +8309,15 @@ fn caret_blinking(rt: Runtime): bool {
 }
 
 /// How long until a caret that blinks shows or hides next, in milliseconds; `None` when none
-/// is in the window. A platform wakes then to draw it, and draws nothing between.
+/// is in the window or it has blinked its last. A platform wakes then to draw it, and draws nothing between.
 fn caret_wait(rt: Runtime): f64? {
     if !caret_blinking(rt) {
         return None
     }
     const since = rt.now - rt.caret_since
+    if since >= CARET_TURNS as f64 * CARET_BLINK_MS {
+        return None
+    }
     return CARET_BLINK_MS - (since - math.floor(since / CARET_BLINK_MS) * CARET_BLINK_MS)
 }
 

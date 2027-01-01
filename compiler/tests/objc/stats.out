@@ -1,4 +1,5 @@
 a line for the first second: true
 the knob's frames, counted as animation: true
-a second with nothing to draw writes nothing: true
+a second with nothing to draw writes nothing: true, and the GPU's queue was let go of: true
+and the window draws again after its rest: true
 closed

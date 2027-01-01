@@ -2,7 +2,8 @@
 // What a window drew and why, with UNI_UI_STATS=1 (docs/std/ui.md, "On macOS"): a line on
 // standard error for each second in which it drew, which the window delegate's
 // `_uniFrameStats` gives back. The times in it differ from run to run; what asked for the
-// frames, and a second with nothing to draw writing nothing, do not.
+// frames, and a second with nothing to draw writing nothing, do not. A window that drew nothing
+// for two seconds lets go of the GPU's queue, and draws again when it has to.
 @experimental import ui
 @experimental import apple
 import time
@@ -33,7 +34,11 @@ struct Stats implements ui.Component {
                 self.wide = true
             },
             1 => print("the knob's frames, counted as animation: {seen.contains(" (animation ") || seen.contains(", animation ")}"),
-            2 => print("a second with nothing to draw writes nothing: {seen}"),
+            2 => {
+                print("a second with nothing to draw writes nothing: {seen}")
+                self.wide = false
+            },
+            3 => print("and the window draws again after its rest: {seen.contains("animation ")}"),
             _ => {},
         }
         self.step += 1
@@ -61,6 +66,13 @@ fn written(): String {
     }
 }
 
+/// Whether what drawing takes was let go of since the last frame.
+fn rested(): bool {
+    unsafe {
+        return __objc<i64>(c"send:_uniRested", __objc<*void>(c"send:delegate", window())) != 0
+    }
+}
+
 /// A step of the drive, giving what it saw of the lines written.
 async fn drive(step: i64): String {
     match step {
@@ -80,7 +92,11 @@ async fn drive(step: i64): String {
             await time.sleep(1300)
             const before = written()
             await time.sleep(1500)
-            return "{written() == before}"
+            return "{written() == before}, and the GPU's queue was let go of: {rested()}"
+        },
+        3 => {
+            await time.sleep(1500)
+            return if rested() { "still at rest" } else { written() }
         },
         _ => {
             unsafe {

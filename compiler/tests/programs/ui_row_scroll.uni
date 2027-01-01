@@ -1,6 +1,7 @@
 // A row of chips wider than its window scrolls across (`Row(scroll: true)`): its chips keep
 // their widths past its edge, the wheel moves them by as far as it can and no further, a chip
-// scrolled into view can be pressed, and a row that fits doesn't move.
+// scrolled into view can be pressed, and a row that fits doesn't move. What `.stays_across()`
+// stays at the row's start, over what goes under it, also in a list in the row.
 @experimental import ui
 @experimental import ui.testing
 
@@ -22,6 +23,29 @@ struct App implements ui.Component {
     }
 }
 
+/// Lines longer than their window, each with its number, which stays.
+struct Lines implements ui.Component {
+    fn view(self): ui.View<Lines> {
+        return Row(scroll: true, height: 100, key: 1) {
+            Column(width: 900) {
+                ListView(40, row: (_, i) => line(i), row_height: 20, grow: 1, key: 2)
+            }
+        }
+    }
+}
+
+fn line(i: i64): ui.View<Lines> {
+    return Stack(height: 20) {
+        Row(padding_x: 40) {
+            Text("the words of line {i}", wrap: false)
+        }
+        Row(width: 30, background: Surface) {
+            Text("{i}", wrap: false)
+        }
+            .stays_across()
+    }
+}
+
 fn main() {
     var t = ui.testing.start(App {}, width: 300, height: 120)
     const row = t.frame_of(key: 1)
@@ -38,4 +62,12 @@ fn main() {
     const alone = t.frame_of(text: "Alone").x
     t.scroll_across(200, key: 2)
     print("a row that fits doesn't move: {t.frame_of(text: "Alone").x == alone}")
+
+    var l = ui.testing.start(Lines {}, width: 300, height: 120)
+    const number = l.frame_of(text: "1")
+    const words = l.frame_of(text: "the words of line 1")
+    l.scroll_across(200, key: 1)
+    print("the words went across, and their number stayed: {words.x - l.frame_of(text: "the words of line 1").x == 200 && l.frame_of(text: "1").x == number.x}")
+    l.scroll(100, key: 2)
+    print("down the list too: {l.frame_of(text: "6").x == number.x && l.frame_of(text: "6").y == number.y}")
 }
