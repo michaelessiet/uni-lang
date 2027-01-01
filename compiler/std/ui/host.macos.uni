@@ -85,6 +85,10 @@ struct Host {
     chosen: Channel<String> = Channel<String>.new()
     /// The frames presented.
     drawn: i64 = 0
+    /// When a window of the program last drew, in milliseconds of `apple.media_time`, and whether
+    /// what drawing takes was let go of since (`rest`).
+    drew_at: f64 = 0
+    rested: bool = true
     /// What the menu bar's items run, by their tags: `key:` and a chord to press, or the path
     /// of an item of the program's; and the menus they were built from, as `describe_bar`
     /// gives them.
@@ -1915,6 +1919,7 @@ struct FrameStats {
     build_s: f64 = 0
     paint_s: f64 = 0
     draw_s: f64 = 0
+    waited_s: f64 = 0
     commands: i64 = 0
     passes: i64 = 0
 }
@@ -1974,6 +1979,7 @@ fn counted(h: shared mut Host, paint_s: f64, draw_s: f64, commands: i64) {
     h.stats.other += if why == 0 { 1 } else { 0 }
     h.stats.paint_s += paint_s
     h.stats.draw_s += draw_s
+    h.stats.waited_s += h.rt.rendered.waited_us as f64 / 1000000
     h.stats.commands = commands
     h.stats.passes = h.rt.rendered.passes
 }
@@ -2007,7 +2013,7 @@ fn report_stats(h: shared mut Host) {
 }
 
 /// `ui: 60 frames (animation 58, input 2); 61 builds, 0.42 ms each; a frame: paint 0.31 ms,
-/// draw 1.10 ms, 842 commands, 3 GPU passes`.
+/// draw 1.10 ms of which 0.64 waiting, 842 commands, 3 GPU passes`.
 fn stats_line(s: FrameStats): String {
     var why: List<String> = []
     for (name, n) in [("input", s.input), ("animation", s.animation), ("effect", s.effect), ("resize", s.resize), ("system", s.system), ("timer", s.timer), ("other", s.other)] {
@@ -2024,7 +2030,7 @@ fn stats_line(s: FrameStats): String {
     }
     if s.frames > 0 {
         const n = s.frames as f64
-        line = "{line}; a frame: paint {s.paint_s * 1000 / n:.2} ms, draw {s.draw_s * 1000 / n:.2} ms, {s.commands} commands, {s.passes} GPU passes"
+        line = "{line}; a frame: paint {s.paint_s * 1000 / n:.2} ms, draw {s.draw_s * 1000 / n:.2} ms of which {s.waited_s * 1000 / n:.2} waiting, {s.commands} commands, {s.passes} GPU passes"
     }
     return line
 }
@@ -2866,6 +2872,13 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
     @selector("_uniFramesDrawn")
     fn frames_drawn(self): i64 {
         return self.host.drawn
+    }
+
+    /// Whether what drawing takes was let go of since the last frame (1) or not (0), for tests in a
+    /// window to ask.
+    @selector("_uniRested")
+    fn rested_now(self): i64 {
+        return if self.host.rested { 1 } else { 0 }
     }
 
     /// The status items shown (`Window(status_items:)`), for tests in a window to ask.
@@ -3993,6 +4006,8 @@ fn draw_window(h: shared mut Host) {
     sync_shadow(h)
     sync_native_tip(h)
     h.drawn += 1
+    h.drew_at = apple.media_time() * 1000
+    h.rested = false
     // `UNI_UI_FIRST_FRAME=1`: the line benchmarks wait for, once the first frame is presented.
     if h.drawn == 1 && (os.env("UNI_UI_FIRST_FRAME") ?? "") == "1" {
         print("FIRST_FRAME")
@@ -4434,6 +4449,9 @@ fn step_once(h: shared mut Host): f64 {
     if h.notices_allowed == NOTICES_ASKING {
         wait = soonest(wait, NOTICE_ANSWER_MS)
     }
+    if const w = rest(h) {
+        wait = soonest(wait, w)
+    }
     const report = stats_due_ms(h)
     if report >= 0 {
         wait = soonest(wait, report)
@@ -4441,6 +4459,38 @@ fn step_once(h: shared mut Host): f64 {
     // The window in front is in place between turns.
     use_pane(h, front_id(h))
     return wait
+}
+
+/// How long after the last frame of any window what drawing takes is let go of.
+const REST_MS: f64 = 2000
+
+/// Once no window has drawn for a while, lets go of what the GPU's driver keeps for programs that
+/// draw, which is many times what a small window's own surfaces take; the next frame makes it
+/// again. How long until then, in milliseconds; `None` when there is nothing to let go of.
+fn rest(h: shared mut Host): f64? {
+    if h.rested {
+        return None
+    }
+    const left = REST_MS - (apple.media_time() * 1000 - h.drew_at)
+    if left > 0 {
+        return left
+    }
+    var surfaces: List<gpu.Surface> = []
+    for id in pane_ids(h) {
+        use_pane(h, id)
+        if const s = h.surface {
+            surfaces.push(s.copy())
+        }
+    }
+    // A frame may still be on its way.
+    if !h.device.rest(surfaces) {
+        return 100
+    }
+    h.rested = true
+    if h.rt.trace {
+        _ = trace_step("at_rest", clock_us())
+    }
+    return None
 }
 
 /// How often the loop looks for the user's answer while it is asked whether the program may

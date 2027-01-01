@@ -187,6 +187,9 @@ pub struct Stats {
     pub blurs: i64 = 0
     pub layers: i64 = 0
     pub clips: i64 = 0
+    /// How long presenting it waited, in microseconds, and drew nothing: for the screen to give
+    /// back a surface, and for the GPU to be done with the frame three before.
+    pub waited_us: i64 = 0
 }
 
 /// A primitive of the part of the frame being gathered: its pipeline, its level (above
@@ -1133,7 +1136,7 @@ pub struct Device {
             const t = target.metal ?? return error("the target is not the device's")
             const color = t.color ?? return error("the target has no texture")
             unsafe {
-                const cmd = m.queue.commandBuffer()
+                const cmd = m.queue_now()?.commandBuffer()
                 const blit = cmd.blitCommandEncoder()
                 // A shared texture, on iOS, has nothing to synchronize.
                 if cpu_storage() == apple.MTL_STORAGE_MANAGED {
@@ -1230,7 +1233,9 @@ pub struct Device {
                 surface.layer.setDrawableSize(apple.CGSize { width: frame.width as f64, height: frame.height as f64 })
             }
             var since = if m.trace { trace_clock() } else { 0 }
+            const asked = apple.media_time()
             const drawable = surface.layer.nextDrawable() ?? return error("the window has no drawable to draw in")
+            m.waited += apple.media_time() - asked
             since = trace_step(m.trace, "next_drawable", since)
             const color = drawable.texture()
             const cmd = metal_encode(m, t, color, frame)?
@@ -1239,8 +1244,25 @@ pub struct Device {
             cmd.commit()
             m.committed(cmd)
             _ = trace_step(m.trace, "commit", since, " held_kb={if m.trace { m.device.currentAllocatedSize() / 1024 } else { 0 }}")
+            frame.stats.waited_us = (m.waited * 1000000) as i64
+            m.waited = 0
         }
         return frame.stats
+    }
+
+    /// Lets go of what the GPU's driver keeps for a window that draws: the queue of its commands
+    /// and the buffers of its frames, and the surfaces its layers and blurs were drawn in. The
+    /// next frame makes them again, in a fraction of a millisecond. For a program whose windows
+    /// have drawn nothing for a while. Whether it did: not while a frame is still on its way.
+    pub fn rest(self, surfaces: [Surface]): bool {
+        const m = self.metal ?? return true
+        if !m.rest() {
+            return false
+        }
+        for s in surfaces {
+            s.target.let_go()
+        }
+        return true
     }
 }
 
