@@ -579,3 +579,22 @@ fn say_module(mut d: Diagnostic, name: &[String], src: &Source, at: Span, here: 
     }
     d
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// docs/stability.md names every experimental module of the standard library, and no other.
+    #[test]
+    fn experimental_modules_are_listed() {
+        let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/stability.md")).unwrap();
+        let after = text.split("- **Whole modules**, warned about at the import: ").nth(1).expect("the list of modules");
+        // The list is one sentence. The next is about modules that are stable now.
+        let list = after.split("`.\n").next().unwrap();
+        let mut listed: Vec<&str> = list.split('`').skip(1).step_by(2).collect();
+        let mut modules = EXPERIMENTAL_MODULES.to_vec();
+        listed.sort();
+        modules.sort();
+        assert_eq!(listed, modules, "docs/stability.md (left) and EXPERIMENTAL_MODULES (right)");
+    }
+}
