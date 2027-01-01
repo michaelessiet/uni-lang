@@ -91,6 +91,8 @@ enum TouchMode {
     Pinching,
     /// Swiping the view with `.on_swipe` under where it went down.
     Swiping,
+    /// Moving an end of the selection, or the caret (`Grip`).
+    Gripping,
     /// Done: it pressed long, or moved where nothing takes it. Nothing more until all are up.
     Over,
 }
@@ -165,6 +167,10 @@ fn touch_down(mut rt: Runtime, id: i64, x: f64, y: f64) {
             return
         }
     }
+    if grip_down(mut rt, x, y) {
+        rt.touch.mode = Gripping
+        return
+    }
     const under = rt.hit(x, y)
     if const n = find(rt.tree, focusable_at(rt.tree, under)) {
         if n.kind == Slider && !n.style.disabled {
@@ -219,6 +225,7 @@ fn touch_move(mut rt: Runtime, id: i64, x: f64, y: f64) {
     const t = rt.touch.touches[i].copy()
     match rt.touch.mode {
         Direct => rt.pointer_move(x, y),
+        Gripping => grip_move(mut rt, x, y),
         Pending => {
             if distance(x - t.start_x, y - t.start_y) < TOUCH_SLOP {
                 return
@@ -269,6 +276,7 @@ fn touch_up(mut rt: Runtime, id: i64, x: f64, y: f64) {
     const t = rt.touch.touches[i].copy()
     match rt.touch.mode {
         Direct => rt.pointer_up(x, y),
+        Gripping => grip_up(mut rt),
         Pending => {
             if !rt.touch.no_tap {
                 tap(mut rt, x, y)
@@ -303,6 +311,7 @@ fn touch_cancel(mut rt: Runtime) {
             rt.sliding = ""
             rt.pressed = ""
         }
+        Gripping => grip_up(mut rt),
         Panning => {
             if rt.touch.touches.len > 0 {
                 const t = rt.touch.touches[0].copy()
@@ -352,13 +361,31 @@ fn tap(mut rt: Runtime, x: f64, y: f64) {
     rt.touch.tap_at = rt.now
     rt.touch.tap_x = x
     rt.touch.tap_y = y
+    // On what is selected, a tap is for the edit menu, which comes or goes.
+    if rt.touch.taps == 1 && on_selection(mut rt, x, y) {
+        if !rt.grip.dismissed {
+            ask_menu(mut rt)
+        }
+        return
+    }
+    const caret = caret_place(rt)
     rt.pointer_down(x, y, count: rt.touch.taps)
     rt.pointer_up(x, y)
+    if rt.touch.taps > 1 {
+        // A word, or a paragraph.
+        if handles_now(mut rt).len > 0 {
+            ask_menu(mut rt)
+        }
+    } else if caret != None && caret == caret_place(rt) && !rt.grip.dismissed && focusable_at(rt.tree, rt.hit(x, y)) == rt.focus {
+        // On the caret, where it was.
+        ask_menu(mut rt)
+    }
 }
 
 /// A frame of the clock: a finger held still long enough presses long. The element under it
 /// with `.on_long_press` runs its handler; or else its context menu opens; or else in text it
-/// selects the word. With none of these it still taps when lifted.
+/// takes hold of the caret or selects the word (`grip_held`). With none of these it still taps
+/// when lifted.
 fn tick_touch(mut rt: Runtime) {
     if rt.touch.mode != Pending || rt.touch.held || rt.touch.no_tap || rt.touch.touches.len != 1 {
         return
@@ -382,8 +409,13 @@ fn tick_touch(mut rt: Runtime) {
         open_context_menu(mut rt, t.start_x, t.start_y)
         return
     }
+    if grip_held(mut rt, t.start_x, t.start_y) {
+        rt.touch.mode = Gripping
+        rt.pressed = ""
+        return
+    }
     if const n = find(rt.tree, focusable_at(rt.tree, rt.hit(t.start_x, t.start_y))) {
-        if (n.kind == TextField || n.kind == TextArea || n.kind == Editor) && !n.style.disabled {
+        if n.kind == Editor && !n.style.disabled {
             rt.touch.mode = Over
             rt.pointer_down(t.start_x, t.start_y, count: 2)
             rt.dragging = ""

@@ -26,6 +26,10 @@ A pull request that a program could notice adds a line under "Unreleased".
 
 ### Changed
 
+- Fingers edit text in a `ui` window as on the rest of an iPhone: handles at both ends of what is
+  selected, a caret that goes with a finger held on it under the loupe, and the edit menu with
+  Cut, Copy, Paste, Select and Select All. Text with `.selectable()` is selected the same way. A
+  button pressed while typing leaves the keyboard up, and the caret blinks.
 - Text typed in a `ui` window on an iPhone is corrected and predicted by its keyboard, and can be
   dictated or composed with an input method. A field's `kind` chooses the keyboard.
 

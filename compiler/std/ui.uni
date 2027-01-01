@@ -4831,6 +4831,8 @@ struct Runtime {
     text_selection: TextSelection = TextSelection {}
     /// The fingers on the screen and the gestures in progress.
     touch: TouchState = TouchState {}
+    /// What a finger holds of a text: an end of the selection or the caret; and the edit menu.
+    grip: Grip = Grip {}
     /// The swipe under the fingers, and the views drawn away from their places by one, or on
     /// their way back (`.on_swipe`).
     swipe: SwipeState = SwipeState {}
@@ -6461,7 +6463,7 @@ struct Runtime {
             }
         }
         const target = self.hover.copy()
-        if (target.len == 0 || !in_menus(self, target)) && !self.opens_beside_text(target) {
+        if (target.len == 0 || !in_menus(self, target)) && !self.opens_beside_text(target) && !types_on(self, target) {
             self.set_focus(focusable_at(self.tree, target))
         }
         self.scroll_target = scroll_at(self.tree, x, y) ?? ""
@@ -7104,6 +7106,7 @@ struct Runtime {
             }
         }
         note_selection(mut self)
+        self.grip.handles = handles_now(mut self)
         // The tree is set aside while painting, which uses the typesetter and the atlases.
         const tree = swap_out(mut self.tree, Node {})
         paint_node(mut self, tree, mut scene)
@@ -8035,6 +8038,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                 } else {
                     emit_text(t, n, rt.texts.painted[id], x, y, None, seen, t.foreground, mut scene)
                 }
+                paint_handles(rt, n, t, mut scene)
             } else {
                 // A text no longer laid out, as a view leaving under a transition is: set
                 // again for this frame.
@@ -8149,6 +8153,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                 paint_icon(mut rt, symbol, at, t.muted, 2, mut scene)
             }
             paint_field(mut rt, n, focused, mut scene)
+            paint_handles(rt, n, t, mut scene)
         }
         Editor => {
             const edge = if focused { t.accent } else { border ?? t.input_border }
@@ -8423,7 +8428,8 @@ fn paint_field(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
             c.y = 0
         }
         const x = math.max(inner.x, math.min(snap(v.x + c.x), inner.x + inner.width - 1))
-        var caret = Rect { x: x, y: v.y + c.y, width: 1, height: c.height }
+        // Under a finger it is as wide as the system's.
+        var caret = Rect { x: x, y: v.y + c.y, width: if rt.fingers { HANDLE_WIDTH } else { 1.0 }, height: c.height }
         if v.placeholder && !v.layout.lines[0].rtl {
             // Before the placeholder, a point clear of its first letter, which it was drawn on.
             caret.x = inner.x - 1
@@ -9295,6 +9301,23 @@ pub struct Tester<C> {
     /// What is selected in a selectable text (`.selectable()`); empty when nothing is.
     pub fn selected_text(self): String {
         return selected_text(self.rt) ?? ""
+    }
+
+    /// The handles at the ends of what a finger selected, as far as they are in sight: the line
+    /// of each, where a finger takes hold of it.
+    pub fn handles(mut self): List<Rect> {
+        return handles_now(mut self.rt).iter().map((h) => h.at).to_list()
+    }
+
+    /// What the edit menu that a finger asked for in a text has; empty while none shows.
+    pub fn edit_menu(self): List<EditAction> {
+        return if self.rt.grip.menu { edit_actions(self.rt) } else { [] }
+    }
+
+    /// Chooses something in the edit menu.
+    pub fn choose_edit(mut self, what: EditAction) {
+        edit(mut self.rt, what)
+        self.frame()
     }
 
     /// Gives the window another clipboard, such as one shared with another window.

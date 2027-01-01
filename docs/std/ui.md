@@ -1397,8 +1397,12 @@ its thumb as the pointer does.
 
 A finger **held still** for half a second presses long: the innermost view under it with
 `.on_long_press(handler)` runs its handler; or else the context menu of the view there opens
-(as a right click opens it); or else in text it selects the word. After a long press, the
-finger taps nothing when lifted; a long press on a view with none of these still taps.
+(as a right click opens it); or else in text it takes hold of the caret or selects the word
+([below](#text-under-a-finger)). After a long press, the finger taps nothing when lifted; a
+long press on a view with none of these still taps.
+
+A button pressed while a field is being written in leaves the keyboard there, as on a phone it
+does; a tap on something that is no control ends the writing.
 
 Gestures are handlers on any view:
 
@@ -1444,6 +1448,25 @@ Gestures are handlers on any view:
   still selects text. Following the fingers builds and lays out nothing. Under Reduce Motion
   the view still follows them, and is back at once. A swipe can't be seen until it is made,
   so what it does needs a button, a menu item or a key as well.
+
+### Text under a finger
+
+Fingers select and edit text as the phone's own apps have it, in a `TextField`, a `TextArea` and
+text with `.selectable()`:
+
+- Two quick taps select a word, three a paragraph. What is selected has a **handle** at each end,
+  which a finger takes hold of from up to 22 points away; the end goes with the finger, in
+  selectable text on into the texts after or before it, and the scroll view scrolls when it is
+  held past its edge.
+- Held still in a field, a finger takes the **caret** along. In selectable text it selects the word
+  under it, and the end goes with the finger.
+- The **edit menu** (`Cut`, `Copy`, `Paste`, `Select`, `SelectAll`: those that the text can do)
+  comes as the finger lets go, after the taps, or with a tap on the caret or on what is selected,
+  and goes with the next touch or what is typed.
+
+The handles are drawn with the window, in the theme's `accent`. The menu is the system's
+(`UIEditMenuInteraction`), and so is the loupe over the finger, from iOS 17 on. A test reads them
+with `Tester.handles()` and `Tester.edit_menu()`, and chooses with `Tester.choose_edit(Paste)`.
 
 ### The safe area and the keyboard
 

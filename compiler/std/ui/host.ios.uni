@@ -51,6 +51,12 @@ struct Host {
     /// UIKit's `inputDelegate`, not kept alive (`objc_storeWeak`), and the tokenizer.
     input_delegate: *void = null
     tokenizer: apple.NSObject? = None
+    /// The system's edit menu (`Grip`), the one it was last asked to show and whether that shows;
+    /// and its loupe, while a finger holds the caret or an end of the selection.
+    edit_menu: apple.UIEditMenuInteraction? = None
+    menu_asked: i64 = 0
+    menu_up: bool = false
+    loupe: *void = null
     /// `UNI_UI_FPS=1`: the frames presented in the second so far, when it began, when the
     /// last was presented, and the gaps between them, printed once a second.
     fps_on: bool = false
@@ -127,7 +133,7 @@ fn changed(h: shared mut Host) {
 
 // ---- The view: touches, its size and safe area, and the keyboard's text (`UITextInput`).
 
-objc class UniTouchView: apple.UIView, UIKeyInput, UITextInput {
+objc class UniTouchView: apple.UIView, UIKeyInput, UITextInput, UIEditMenuInteractionDelegate {
     host: shared mut Host
 
     /// Each touch by the object UIKit keeps for it while the finger is down, as its id.
@@ -146,6 +152,7 @@ objc class UniTouchView: apple.UIView, UIKeyInput, UITextInput {
     fn touchesCancelled_withEvent(self, touches: apple.NSObject, event: *void) {
         touch_cancel(mut self.host.rt)
         changed(self.host)
+        sync_grip(self.host)
     }
 
     /// Feeds the touches of a set to the runtime: 0 down, 1 moved, 2 up.
@@ -165,6 +172,7 @@ objc class UniTouchView: apple.UIView, UIKeyInput, UITextInput {
             }
         }
         changed(self.host)
+        sync_grip(self.host)
     }
 
     /// The view was laid out: its size, its scale and the layer's drawable follow, drawn at the
@@ -185,6 +193,73 @@ objc class UniTouchView: apple.UIView, UIKeyInput, UITextInput {
 
     fn canBecomeFirstResponder(self): bool {
         return true
+    }
+
+    // ---- The edit menu: what the view can do with the text a finger is in, which the menu and a
+    // hardware keyboard's commands ask (`UIResponderStandardEditActions`).
+
+    fn canPerformAction_withSender(self, action: *void, sender: *void): bool {
+        for what in edit_actions(self.host.rt) {
+            const name = match what {
+                Cut => "cut:"
+                Copy => "copy:"
+                Paste => "paste:"
+                Select => "select:"
+                SelectAll => "selectAll:"
+            }
+            if action == apple.selector(name) {
+                unsafe {
+                    return what != Paste || apple.UIPasteboard.generalPasteboard().hasStrings()
+                }
+            }
+        }
+        return false
+    }
+
+    @selector("cut:")
+    fn edit_cut(self, sender: *void) {
+        chosen(self.host, Cut)
+    }
+
+    @selector("copy:")
+    fn edit_copy(self, sender: *void) {
+        chosen(self.host, Copy)
+    }
+
+    @selector("paste:")
+    fn edit_paste(self, sender: *void) {
+        chosen(self.host, Paste)
+    }
+
+    @selector("select:")
+    fn edit_select(self, sender: *void) {
+        chosen(self.host, Select)
+    }
+
+    @selector("selectAll:")
+    fn edit_select_all(self, sender: *void) {
+        chosen(self.host, SelectAll)
+    }
+
+    /// The menu keeps clear of what is selected, above it or below.
+    fn editMenuInteraction_targetRectForConfiguration(self, interaction: apple.NSObject, configuration: apple.NSObject): apple.CGRect {
+        const r = edit_rect(mut self.host.rt)
+        return apple.rect(r.x, r.y, r.width, r.height)
+    }
+
+    /// Gone, by a choice or a touch beside it: not when another of ours took its place.
+    fn editMenuInteraction_willDismissMenuForConfiguration_animator(self, interaction: apple.NSObject, configuration: apple.NSObject, animator: *void) {
+        unsafe {
+            const id = apple.UIEditMenuConfiguration.from_raw(configuration.raw()).identifier()
+            if __objc<i64>(c"send:longLongValue", id.raw()) != self.host.menu_asked {
+                return
+            }
+        }
+        self.host.menu_up = false
+        if self.host.rt.grip.menu {
+            self.host.rt.grip.menu = false
+            self.host.rt.grip.gone_at = self.host.rt.now
+        }
     }
 
     // ---- UIKeyInput: the software keyboard's text, and a hardware keyboard's.
@@ -561,8 +636,68 @@ fn input_delegate(h: shared mut Host): apple.NSObject? {
     }
 }
 
-/// The keyboard changed the focused field, and so knows what it holds: it isn't told of it.
+/// Something was chosen in the edit menu, or pressed on a hardware keyboard.
+fn chosen(h: shared mut Host, what: EditAction) {
+    if composes(h) {
+        h.rt.commit_composition()
+    }
+    edit(mut h.rt, what)
+    changed(h)
+    sync_grip(h)
+}
+
+/// Shows the edit menu and the loupe, or takes them away, as the finger and the text have it.
+fn sync_grip(h: shared mut Host) {
+    sync_loupe(h)
+    const menu = (h.edit_menu ?? return).copy()
+    unsafe {
+        if !h.rt.grip.menu {
+            if h.menu_up {
+                h.menu_up = false
+                menu.dismissMenu()
+            }
+            return
+        }
+        if h.menu_asked == h.rt.grip.asked {
+            return
+        }
+        h.menu_asked = h.rt.grip.asked
+        h.menu_up = true
+        const r = edit_rect(mut h.rt)
+        const id = apple.NSNumber.numberWithLongLong(h.menu_asked).as_NSObject()
+        menu.presentEditMenuWithConfiguration(apple.UIEditMenuConfiguration.configurationWithIdentifier_sourcePoint(Some(id), apple.CGPoint { x: r.x + r.width / 2, y: r.y }))
+    }
+}
+
+/// The system's loupe over the finger that holds the caret or an end of the selection; iOS 17 has
+/// one for views that draw their own text, and before it there is none.
+fn sync_loupe(h: shared mut Host) {
+    const v = h.view ?? return
+    unsafe {
+        if const over = loupe_at(mut h.rt) {
+            const (x, y, caret) = over
+            const point = apple.CGPoint { x: x, y: y }
+            if h.loupe == null {
+                const cls = __objc<*void>(c"rt:objc_getClass", c"UITextLoupeSession")
+                if cls == null {
+                    return
+                }
+                h.loupe = __objc<*void>(c"rt:objc_retain", __objc<*void>(c"send:beginLoupeSessionAtPoint:fromSelectionWidgetView:inView:", cls, point, null, v.raw()))
+                return
+            }
+            __objc<void>(c"send:moveToPoint:withCaretRect:trackingCaret:", h.loupe, point, apple.rect(caret.x, caret.y, caret.width, caret.height), h.rt.grip.mode == Caret)
+        } else if h.loupe != null {
+            __objc<void>(c"send:invalidate", h.loupe)
+            __objc<void>(c"rt:objc_release", h.loupe)
+            h.loupe = null
+        }
+    }
+}
+
+/// The keyboard changed the focused field, and so knows what it holds: it isn't told of it. What is
+/// typed takes the edit menu away.
 fn typed(h: shared mut Host) {
+    h.rt.grip.menu = false
     changed(h)
     h.told = document(h)
 }
@@ -570,6 +705,7 @@ fn typed(h: shared mut Host) {
 /// The keyboard typed `s` in place of a part of `was`. It knows what that makes, and is told only when
 /// the program made something else of it, as when Enter sends a message and clears the field.
 fn typed_over(h: shared mut Host, was: InputDocument, start: i64, end: i64, s: str) {
+    h.rt.grip.menu = false
     changed(h)
     const doc = document(h)
     if doc.text == "{was.text[0..start]}{s}{was.text[end..was.text.len]}" {
@@ -744,6 +880,9 @@ fn open_window(h: shared mut Host, scene: *void) {
         __objc<void>(c"send:setRootViewController:", window, controller)
         h.view = v.copy()
         h.layer = layer.copy()
+        const menu = apple.UIEditMenuInteraction.alloc().initWithDelegate(view.as_NSObject())
+        v.addInteraction(menu.as_NSObject())
+        h.edit_menu = menu.copy()
         h.window = window
         if const s = h.device.surface(layer).ok() {
             h.surface = s
@@ -1028,6 +1167,9 @@ fn turn(h: shared mut Host, to: f64, frame: bool) {
             tick_tooltip(mut h.rt)
             tick_touch(mut h.rt)
             tick_sequence(mut h.rt)
+            if tick_caret(mut h.rt) {
+                h.frame_due = true
+            }
             if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
                 rebuild(h)
                 built = true
@@ -1039,6 +1181,7 @@ fn turn(h: shared mut Host, to: f64, frame: bool) {
     }
     sync_keyboard(h)
     tell_keyboard(h)
+    sync_grip(h)
     const moving = animating(h.rt) && h.visible
     run_link(h, moving || h.frame_due)
     var wait = next as f64
@@ -1052,6 +1195,9 @@ fn turn(h: shared mut Host, to: f64, frame: bool) {
         wait = soonest(wait, w)
     }
     if const w = bars_wait(h.rt) {
+        wait = soonest(wait, w)
+    }
+    if const w = caret_wait(h.rt) {
         wait = soonest(wait, w)
     }
     h.stepping = false
@@ -1164,6 +1310,7 @@ fn run_window(own rt: Runtime): Result<void> {
     const device = gpu.open()?
     device.prepare_window()
     rt.clipboard = Box.new(Pasteboard {})
+    rt.caret_blinks = true
     const h = shared mut Host { rt: rt, device: shared device }
     h.fps_on = (os.env("UNI_UI_FPS") ?? "") == "1"
     unsafe {

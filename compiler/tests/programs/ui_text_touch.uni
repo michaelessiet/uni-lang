@@ -1,0 +1,144 @@
+// uni: test
+// ui: text under a finger. Held still, it takes a field's caret along, or selects a word of selectable
+// text; the two ends of a selection are held and moved, from one text on into the next; the edit menu
+// comes with a selection or a second tap on the caret, and cuts, copies, pastes and selects; a button
+// pressed while typing leaves the keyboard in the field.
+@experimental import ui
+@experimental import ui.testing
+
+struct Notes implements ui.Component {
+    @state line: String = ""
+    @state page: String = ""
+    @state sent: i64 = 0
+
+    fn view(self): ui.View<Notes> {
+        return Window("Notes", width: 400, height: 700) {
+            TextField(self.line, label: "Line", on_change: (mut me, text) => me.line = text)
+            TextArea(self.page, label: "Page", rows: 4, on_change: (mut me, text) => me.page = text)
+            Button("Send", on_click: (mut me) => me.sent += 1)
+            Scroll(gap: 12, grow: 1, key: 1) {
+                Text("The first words to read", key: 2).selectable()
+                Text("And some more of them, below", key: 3).selectable()
+                for i in 0..30 {
+                    Text("Row {i}", padding: 4)
+                }
+            }
+        }
+    }
+}
+
+fn sel(app: ui.Tester<Notes>, text: str): String {
+    const s = app.selection()
+    return "{s.start()}..{s.end()} \"{text[s.start()..s.end()]}\""
+}
+
+fn middle(r: ui.Rect): (f64, f64) {
+    return (r.x + r.width / 2, r.y + r.height / 2)
+}
+
+test "a word, and its two ends" {
+    var app = ui.testing.start(Notes {})
+    app.tap(role: TextArea, label: "Page")
+    app.enter_text("one two three")
+    print("typing: {app.handles().len} handles, menu {app.edit_menu()}")
+    const f = app.frame_of(role: TextArea, label: "Page")
+    const c = app.caret()
+    // Two quick taps on "two".
+    const x = c.x - 50
+    app.tap_at(x, c.y + 8)
+    app.tap_at(x, c.y + 8)
+    print("double tap: {sel(app, app.root.page)}, {app.handles().len} handles, menu {app.edit_menu()}")
+    // The second end is taken a little below its line, and goes to the end of the text.
+    const (ex, ey) = middle(app.handles()[1])
+    app.touch_down(ex + 6, ey + 14)
+    print("held: menu {app.edit_menu()}")
+    app.touch_move(ex + 60, ey + 14)
+    app.touch_move(f.x + f.width - 4, ey + 14)
+    app.touch_up(f.x + f.width - 4, ey + 14)
+    print("the end moved: {sel(app, app.root.page)}, menu {app.edit_menu()}")
+    // The first end goes to the beginning, and past the other, but never onto it.
+    const (sx, sy) = middle(app.handles()[0])
+    app.touch_down(sx, sy - 10)
+    app.touch_move(f.x + 2, sy - 10)
+    app.touch_up(f.x + 2, sy - 10)
+    print("the start moved: {sel(app, app.root.page)}")
+    const (bx, by) = middle(app.handles()[0])
+    const (lx, _) = middle(app.handles()[1])
+    app.touch_down(bx, by)
+    app.touch_move(lx, by)
+    print("onto the other: selects something {!app.selection().is_empty()}")
+    app.touch_move(bx, by)
+    app.touch_up(bx, by)
+    app.choose_edit(Cut)
+    print("cut: \"{app.root.page}\", clipboard \"{app.clipboard()}\", {app.handles().len} handles, menu {app.edit_menu()}")
+}
+
+test "the caret, held and moved" {
+    var app = ui.testing.start(Notes {})
+    app.tap(role: TextField, label: "Line")
+    print("an empty field, tapped: menu {app.edit_menu()}")
+    app.advance(1000)
+    app.tap(role: TextField, label: "Line")
+    print("tapped again: menu {app.edit_menu()}")
+    app.set_clipboard("pasted here")
+    app.choose_edit(Paste)
+    print("\"{app.root.line}\", menu {app.edit_menu()}")
+    const f = app.frame_of(role: TextField, label: "Line")
+    app.touch_down(f.x + 60, f.y + f.height / 2)
+    app.advance(520)
+    const at = app.selection().focus
+    app.touch_move(f.x + 20, f.y + f.height / 2 + 4)
+    const moved = app.selection().focus
+    app.touch_up(f.x + 20, f.y + f.height / 2 + 4)
+    print("goes with the finger: {moved < at}, nothing selected {app.selection().is_empty()}, menu {app.edit_menu()}")
+    app.choose_edit(Select)
+    print("select: {sel(app, app.root.line)}, menu {app.edit_menu()}")
+    app.choose_edit(SelectAll)
+    print("all: {sel(app, app.root.line)}, menu {app.edit_menu()}")
+    // A tap on what is selected takes the menu away and brings it back.
+    app.advance(1000)
+    app.tap_at(f.x + 30, f.y + f.height / 2)
+    print("tap on it: {sel(app, app.root.line)}, menu {app.edit_menu()}")
+    app.advance(1000)
+    app.tap_at(f.x + 30, f.y + f.height / 2)
+    print("and again: menu {app.edit_menu()}")
+}
+
+test "text that is only read" {
+    var app = ui.testing.start(Notes {})
+    const a = app.frame_of(key: 2)
+    const b = app.frame_of(key: 3)
+    app.touch_down(a.x + 40, a.y + a.height / 2)
+    app.advance(520)
+    print("held: \"{app.selected_text()}\", {app.handles().len} handles, menu {app.edit_menu()}")
+    app.touch_up(a.x + 40, a.y + a.height / 2)
+    print("let go: menu {app.edit_menu()}")
+    const (ex, ey) = middle(app.handles()[1])
+    app.touch_down(ex, ey + 12)
+    app.touch_move(ex + 10, b.y + b.height / 2 + 12)
+    app.touch_move(b.x + 64, b.y + b.height / 2 + 12)
+    app.touch_up(b.x + 64, b.y + b.height / 2 + 12)
+    print("on into the next: {app.selected_text().lines().to_list()}")
+    const (sx, sy) = middle(app.handles()[0])
+    app.touch_down(sx, sy)
+    app.touch_move(a.x + 1, sy)
+    app.touch_up(a.x + 1, sy)
+    print("from its beginning: {app.selected_text().lines().to_list()}")
+    app.choose_edit(Copy)
+    print("copied {app.clipboard().len} bytes, still selected {app.selected_text().len > 0}")
+    app.advance(1000)
+    app.tap(text: "Row 2")
+    print("a tap elsewhere: \"{app.selected_text()}\", {app.handles().len} handles")
+}
+
+test "a button leaves the keyboard in the field" {
+    var app = ui.testing.start(Notes {})
+    app.tap(role: TextField, label: "Line")
+    app.enter_text("a")
+    app.tap(role: Button, label: "Send")
+    app.enter_text("b")
+    print("sent {app.root.sent}, \"{app.root.line}\"")
+    // A tap on nothing ends the typing.
+    app.tap(text: "Row 2")
+    print("focused \"{app.focused_label()}\"")
+}

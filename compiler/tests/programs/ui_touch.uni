@@ -2,7 +2,7 @@
 // ui: touch. A tap is a click and two quick ones a double click; a finger that moves scrolls
 // the scroll view under it and flings it, stops a fling, or pans an element with `.on_pan`
 // (the innermost of the two takes it); a finger held still presses long, opens a context
-// menu or selects a word; two fingers pinch; a slider follows a finger; the pointer pans as a
+// menu or holds the caret; two fingers pinch; a slider follows a finger; the pointer pans as a
 // finger does, and a trackpad pinches; the safe area and the keyboard pad the window.
 @experimental import ui
 @experimental import ui.testing
@@ -134,7 +134,7 @@ test "a long press, a context menu, a word" {
     app.tap(role: TextField, label: "Note")
     app.type_text(role: TextField, label: "Note", text: "one two")
     app.long_press(role: TextField, label: "Note")
-    print("long press in text selects a word: {sel(app)}")
+    print("long press in text holds the caret: {sel(app)}")
 }
 
 test "two fingers pinch, a trackpad pinches, a slider follows a finger" {
