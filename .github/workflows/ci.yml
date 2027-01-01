@@ -247,6 +247,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: How a release's notes are made
+        run: python3 .github/scripts/release_notes.py --self-test
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:

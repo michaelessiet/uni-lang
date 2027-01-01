@@ -67,6 +67,12 @@ Everything since 0.1.0.
 - `date` takes a second of 60 only as a leap second, and keeps the seconds of old time zone
   offsets ([0032](docs/decisions/0032-date-offsets-leap-seconds-android.md)).
 
+**The tools**
+
+- `uni check` and `uni clean` stop with status 2 at an option they do not have, such as
+  `uni check --deny-warnings`. They passed over it, so a script that counted on one was told
+  that all was well.
+
 **`uni test`**
 
 - `testing` is a module of the standard library. A `testing.uni` at a program's root has to be
@@ -184,9 +190,6 @@ Everything since 0.1.0.
 - `ui`'s `ListView` puts the row it scrolls to where `scroll_align:` says, goes back to it with
   another `scroll_turn:`, and tells `on_visible:` which rows show and whether it is at an end.
   With `height: 0, grow: 1` it builds the rows that fill it; it built one.
-
-### Changed
-
 - `math.sin`, `cos`, `tan`, `atan2`, `exp`, `ln` and `pow` give the same result to the last bit on
   every system. macOS and Linux gave others, so a program could print other digits on each. They
   can differ in the last digit from what earlier versions gave, and on a Mac `sin` and `cos` take
@@ -260,6 +263,8 @@ Everything since 0.1.0.
   can no longer keep every other from starting. A job's waits for input, children and sleeps are
   added up, so many short ones count as one long one does. The threads the pool grew by end
   after two seconds with nothing to do.
+- A compiler made before a release, such as `0.2.0-rc.1`, counts as the release it leads to where
+  a package asks for `uni = ">=0.2"`. It counted as 0.0.0, and no package accepted it.
 - A long build no longer ends with "This is a compiler bug" when another build
   has removed object files it needs from the shared cache: it makes them again.
 
