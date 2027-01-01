@@ -537,6 +537,15 @@ pub fn info_plist(app: &App, with_icon: bool) -> String {
     s
 }
 
+/// The entitlements an app for iOS's simulator is linked with, in its `__TEXT,__entitlements`
+/// section as Xcode puts them: the simulator reads them there, and its Keychain refuses an app
+/// without them (errSecMissingEntitlement). They are not in the signature, which stays ad hoc:
+/// the simulator won't open an ad-hoc app that claims them there.
+pub fn ios_simulated_entitlements(id: &str) -> String {
+    let id = xml(id);
+    format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>application-identifier</key>\n\t<string>{id}</string>\n\t<key>keychain-access-groups</key>\n\t<array>\n\t\t<string>{id}</string>\n\t</array>\n</dict>\n</plist>\n")
+}
+
 /// The `Info.plist` of an iOS app (a flat bundle: the executable and this beside it), for a
 /// device or for the simulator. UIKit makes the app's scene itself from the scene
 /// configuration, and `CADisableMinimumFrameDurationOnPhone` lets an iPhone with ProMotion
@@ -1187,5 +1196,12 @@ mod tests {
         assert!(notary_result("{\"id\": \"abc\", \"status\": \"Accepted\", \"message\": \"ok\"}", &profile).is_ok());
         let e = notary_result("{\"id\": \"abc\", \"status\": \"Invalid\"}", &profile).unwrap_err();
         assert!(e.contains("Invalid") && e.contains("xcrun notarytool log abc --keychain-profile uni"), "{}", e);
+    }
+
+    #[test]
+    fn an_app_for_the_simulator_may_use_its_keychain() {
+        let e = ios_simulated_entitlements("dev.a&b");
+        assert!(e.contains("<key>application-identifier</key>\n\t<string>dev.a&amp;b</string>"), "{}", e);
+        assert!(e.contains("<key>keychain-access-groups</key>\n\t<array>\n\t\t<string>dev.a&amp;b</string>"), "{}", e);
     }
 }
