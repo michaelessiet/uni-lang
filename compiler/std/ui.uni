@@ -4335,73 +4335,122 @@ fn gpu_rect(r: Rect, scale: f64): gpu.Rect {
 /// Draws a scene into a frame of the GPU renderer, `scale` device pixels to the logical one.
 /// A translucent path is drawn in a layer of its opacity, so that where its triangles overlap
 /// (as a stroke's do at its joins) it is no darker.
+/// An opacity over a single thing (a dimmed line of text) is drawn as that thing's own, with no
+/// layer: a layer is a surface as large as the window, and two passes over it.
 pub fn draw(scene: Scene, mut frame: gpu.Frame, scale: f64 = 1) {
-    for c in scene.commands {
-        match c {
-            Quad(r, fill, border, bw, radius) => {
-                const f: gpu.Color? = if const x = fill { Some(gpu_color(x)) } else { None }
-                const b: gpu.Color? = if const x = border { Some(gpu_color(x)) } else { None }
-                const w = if border != None { bw * scale } else { 0.0 }
-                frame.quad(gpu_rect(r, scale), f, border: b, widths: gpu.Edges.all(w), radii: gpu.Corners.all(radius * scale))
-            }
-            Shadow(r, radius, blur, color) => frame.shadow(gpu_rect(r, scale), gpu.Corners.all(radius * scale), blur * scale, gpu_color(color))
-            Backdrop(r, radius, blur) => frame.backdrop(gpu_rect(r, scale), gpu.Corners.all(radius * scale), blur * scale)
-            InsetShadow(r, radius, blur, dx, dy, spread, color) => frame.inset_shadow(gpu_rect(r, scale), gpu.Corners.all(radius * scale), blur * scale, gpu_color(color), dx: dx * scale, dy: dy * scale, spread: spread * scale)
-            Gradient(r, radius, colors, stops, radial, x0, y0, x1, y1) => {
-                var cs: List<gpu.Color> = []
-                for ink in colors {
-                    cs.push(gpu_color(ink))
-                }
-                const box = gpu_rect(r, scale)
-                const corners = gpu.Corners.all(radius * scale)
-                if radial {
-                    frame.gradient(box, cs, stops: stops, radial: true, from_x: x0 * scale, from_y: y0 * scale, radius_x: x1 * scale, radius_y: y1 * scale, radii: corners)
-                } else {
-                    frame.gradient(box, cs, stops: stops, from_x: x0 * scale, from_y: y0 * scale, to_x: x1 * scale, to_y: y1 * scale, radii: corners)
-                }
-            }
-            Glyphs(_, _, color, _, _, sprites, clip) => {
-                if const box = clip {
-                    frame.push_layer(clip: gpu_rect(box, scale))
-                }
-                const ink = gpu_color(color)
-                for g in sprites {
-                    const dest = gpu.Rect { x: g.x as f64, y: g.y as f64, width: g.tile.width as f64, height: g.tile.height as f64 }
-                    if g.color {
-                        frame.color_sprite(dest, g.tile, opacity: ink.a)
-                    } else {
-                        frame.sprite(dest, g.tile, ink)
-                    }
-                }
-                if clip != None {
-                    frame.pop_layer()
-                }
-            }
-            Underline(r, color) => frame.underline(gpu_rect(r, scale), gpu_color(color))
-            Path(r, color, vertices) => {
-                const translucent = color.a < 1
-                if translucent {
-                    frame.push_layer(clip: gpu_rect(Rect { x: r.x - 1, y: r.y - 1, width: r.width + 2, height: r.height + 2 }, scale), opacity: color.a)
-                }
-                const ink = gpu_color(Rgba { r: color.r, g: color.g, b: color.b, a: if translucent { 1.0 } else { color.a } })
-                frame.path(vertices, ink, scale: scale as f32)
-                if translucent {
-                    frame.pop_layer()
-                }
-            }
-            Fill(_, color, vertices) => frame.path(vertices, gpu_color(color), scale: scale as f32)
-            Bitmap(r, tile, opacity, radius, grayscale) => frame.color_sprite(gpu_rect(r, scale), tile, opacity: opacity, grayscale: grayscale, radii: gpu.Corners.all(radius * scale))
-            FrameTexture(r, key, source, _, _, radius, grayscale) => {
-                if const t = scene.textures.get(key) {
-                    frame.texture(gpu_rect(r, scale), t, source: gpu.Rect { x: source.x, y: source.y, width: source.width, height: source.height }, grayscale: grayscale, radii: gpu.Corners.all(radius * scale))
-                }
-            }
-            Layer(clip, radius, opacity) => {
-                const box: gpu.Rect? = if const x = clip { Some(gpu_rect(x, scale)) } else { None }
-                frame.push_layer(clip: box, radii: gpu.Corners.all(radius * scale), opacity: opacity)
-            }
-            EndLayer => frame.pop_layer()
+    var i = 0
+    while i < scene.commands.len {
+        if const alone = dimmed(scene.commands, i) {
+            draw_one(scene, alone, mut frame, scale)
+            i += 3
+            continue
         }
+        draw_one(scene, scene.commands[i], mut frame, scale)
+        i += 1
+    }
+}
+
+/// The one thing between a layer at `i` that only dims and its end, dimmed itself; `None` when
+/// the layer does more, or holds more or something that lies over itself.
+fn dimmed(commands: [Command], i: i64): Command? {
+    if i + 2 >= commands.len || !is_end(commands[i + 2]) {
+        return None
+    }
+    var by = 1.0
+    match commands[i] {
+        Layer(clip, _, opacity) => {
+            if clip != None || opacity >= 1 {
+                return None
+            }
+            by = opacity
+        }
+        _ => return None
+    }
+    return match commands[i + 1] {
+        Quad(r, fill, border, width, radius) => {
+            // A border lies beside the fill, not over it.
+            const f: Rgba? = if const c = fill { Some(mix(c, by)) } else { None }
+            const b: Rgba? = if const c = border { Some(mix(c, by)) } else { None }
+            Some(Quad(r, f, b, width, radius))
+        }
+        Glyphs(a, b, color, d, e, sprites, clip) => Some(Glyphs(a, b, mix(color, by), d, e.copy(), sprites.copy(), clip))
+        Underline(r, color) => Some(Underline(r, mix(color, by)))
+        _ => None
+    }
+}
+
+fn is_end(c: Command): bool {
+    return match c {
+        EndLayer => true
+        _ => false
+    }
+}
+
+fn draw_one(scene: Scene, c: Command, mut frame: gpu.Frame, scale: f64) {
+    match c {
+        Quad(r, fill, border, bw, radius) => {
+            const f: gpu.Color? = if const x = fill { Some(gpu_color(x)) } else { None }
+            const b: gpu.Color? = if const x = border { Some(gpu_color(x)) } else { None }
+            const w = if border != None { bw * scale } else { 0.0 }
+            frame.quad(gpu_rect(r, scale), f, border: b, widths: gpu.Edges.all(w), radii: gpu.Corners.all(radius * scale))
+        }
+        Shadow(r, radius, blur, color) => frame.shadow(gpu_rect(r, scale), gpu.Corners.all(radius * scale), blur * scale, gpu_color(color))
+        Backdrop(r, radius, blur) => frame.backdrop(gpu_rect(r, scale), gpu.Corners.all(radius * scale), blur * scale)
+        InsetShadow(r, radius, blur, dx, dy, spread, color) => frame.inset_shadow(gpu_rect(r, scale), gpu.Corners.all(radius * scale), blur * scale, gpu_color(color), dx: dx * scale, dy: dy * scale, spread: spread * scale)
+        Gradient(r, radius, colors, stops, radial, x0, y0, x1, y1) => {
+            var cs: List<gpu.Color> = []
+            for ink in colors {
+                cs.push(gpu_color(ink))
+            }
+            const box = gpu_rect(r, scale)
+            const corners = gpu.Corners.all(radius * scale)
+            if radial {
+                frame.gradient(box, cs, stops: stops, radial: true, from_x: x0 * scale, from_y: y0 * scale, radius_x: x1 * scale, radius_y: y1 * scale, radii: corners)
+            } else {
+                frame.gradient(box, cs, stops: stops, from_x: x0 * scale, from_y: y0 * scale, to_x: x1 * scale, to_y: y1 * scale, radii: corners)
+            }
+        }
+        Glyphs(_, _, color, _, _, sprites, clip) => {
+            if const box = clip {
+                frame.push_layer(clip: gpu_rect(box, scale))
+            }
+            const ink = gpu_color(color)
+            for g in sprites {
+                const dest = gpu.Rect { x: g.x as f64, y: g.y as f64, width: g.tile.width as f64, height: g.tile.height as f64 }
+                if g.color {
+                    frame.color_sprite(dest, g.tile, opacity: ink.a)
+                } else {
+                    frame.sprite(dest, g.tile, ink)
+                }
+            }
+            if clip != None {
+                frame.pop_layer()
+            }
+        }
+        Underline(r, color) => frame.underline(gpu_rect(r, scale), gpu_color(color))
+        Path(r, color, vertices) => {
+            const translucent = color.a < 1
+            if translucent {
+                frame.push_layer(clip: gpu_rect(Rect { x: r.x - 1, y: r.y - 1, width: r.width + 2, height: r.height + 2 }, scale), opacity: color.a)
+            }
+            const ink = gpu_color(Rgba { r: color.r, g: color.g, b: color.b, a: if translucent { 1.0 } else { color.a } })
+            frame.path(vertices, ink, scale: scale as f32)
+            if translucent {
+                frame.pop_layer()
+            }
+        }
+        Fill(_, color, vertices) => frame.path(vertices, gpu_color(color), scale: scale as f32)
+        Bitmap(r, tile, opacity, radius, grayscale) => frame.color_sprite(gpu_rect(r, scale), tile, opacity: opacity, grayscale: grayscale, radii: gpu.Corners.all(radius * scale))
+        FrameTexture(r, key, source, _, _, radius, grayscale) => {
+            if const t = scene.textures.get(key) {
+                frame.texture(gpu_rect(r, scale), t, source: gpu.Rect { x: source.x, y: source.y, width: source.width, height: source.height }, grayscale: grayscale, radii: gpu.Corners.all(radius * scale))
+            }
+        }
+        Layer(clip, radius, opacity) => {
+            const box: gpu.Rect? = if const x = clip { Some(gpu_rect(x, scale)) } else { None }
+            frame.push_layer(clip: box, radii: gpu.Corners.all(radius * scale), opacity: opacity)
+        }
+        EndLayer => frame.pop_layer()
     }
 }
 
