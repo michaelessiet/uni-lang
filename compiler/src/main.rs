@@ -1810,6 +1810,10 @@ fn make_ios_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, d
         return Err(2);
     }
     opts.app_args = app.args.clone();
+    let icons = app::ios_icon(&app).map_err(|e| {
+        ui::error(&e);
+        2
+    })?;
     let exe = out.join(&app.name);
     if let Err(e) = std::fs::create_dir_all(&out) {
         ui::error(&format!("cannot write {}: {}", out.display(), e));
@@ -1824,11 +1828,23 @@ fn make_ios_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, d
     let write_plist = |id: &str| -> Result<(), String> {
         let mut with_id = app.clone();
         with_id.id = id.to_string();
-        std::fs::write(&plist, app::ios_info_plist(&with_id, phone.is_none())).map_err(|e| format!("cannot write {}: {}", plist.display(), e))
+        std::fs::write(&plist, app::ios_info_plist(&with_id, phone.is_none(), !icons.is_empty())).map_err(|e| format!("cannot write {}: {}", plist.display(), e))
     };
     if let Err(e) = write_plist(&app.id) {
         ui::error(&e);
         return Err(1);
+    }
+    for (name, _) in app::IOS_ICONS {
+        // One left by a build that had an icon goes with the icon.
+        let file = out.join(name);
+        let wrote = match icons.iter().find(|i| i.0 == *name) {
+            Some((_, png)) => std::fs::write(&file, png),
+            None => std::fs::remove_file(&file).or(Ok(())),
+        };
+        if let Err(e) = wrote {
+            ui::error(&format!("cannot write {}: {}", file.display(), e));
+            return Err(1);
+        }
     }
     if !cfg!(target_os = "macos") {
         ui::warning(&format!("{} is not signed: codesign runs only on macOS, and the simulator wants a signature, even an ad-hoc one", out.display()));

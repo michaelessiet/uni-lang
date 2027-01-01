@@ -17,6 +17,8 @@ A pull request that a program could notice adds a line under "Unreleased".
   `ui.Pinch` says where its view is.
 - A `ui` `Text` of code takes the theme's colours for its pieces with `.highlighted(pieces)`, as an
   editor's text does from a highlighter, for far less than a `Span` for each piece.
+- An iOS app has the `icon` of `[app]`, and `info` under `[app.ios]` adds keys to its
+  `Info.plist`, such as why it wants the camera.
 
 ## 0.2.0
 
