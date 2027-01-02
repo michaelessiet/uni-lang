@@ -32,10 +32,11 @@ enum {
                      * in `a` and `b`, and the field's number in `c` */
     EV_PLAIN,       /* text typed where it is taken as it comes */
     EV_MENU_GONE,   /* the edit menu asked for as `id` went by itself */
+    EV_SPOKEN,      /* TalkBack asks `a` of the element numbered `id` */
 };
 
 /* What `uni_android_ui_state` fills, in this order. */
-enum { ST_WIDTH, ST_HEIGHT, ST_DENSITY, ST_DARK, ST_TOP, ST_LEFT, ST_BOTTOM, ST_RIGHT, ST_KEYBOARD, ST_TEXT, ST_STILL, ST_COUNT };
+enum { ST_WIDTH, ST_HEIGHT, ST_DENSITY, ST_DARK, ST_TOP, ST_LEFT, ST_BOTTOM, ST_RIGHT, ST_KEYBOARD, ST_TEXT, ST_STILL, ST_SPOKEN, ST_COUNT };
 
 #if defined(UNI_ANDROID_APP)
 
@@ -344,6 +345,8 @@ static void ui_stopped(ANativeActivity *activity) {
  * keyboard, and the log says why. */
 
 static JavaVM *ui_vm;
+static jclass ui_spoken; /* dev.uni.ui.UniSpoken */
+static jmethodID ui_spoken_row, ui_spoken_hover;
 static jmethodID ui_input_state, ui_input_show, ui_input_copy, ui_input_paste, ui_input_menu, ui_input_no_menu;
 
 /* A byte array's bytes, in memory of their own, and how many in `len`. */
@@ -383,6 +386,25 @@ static void JNICALL ui_java_insets(JNIEnv *env, jclass cls) {
     (void)env, (void)cls;
     /* On the main thread, where the activity goes away too. */
     if (ui_activity) ui_read(ui_activity);
+}
+
+/* Whether anybody listens: TalkBack, or another that reads the screen. Each time it begins has a
+ * number of its own, as the view that holds the row may be another activity's. */
+static void JNICALL ui_java_listens(JNIEnv *env, jclass cls, jboolean on) {
+    (void)env, (void)cls;
+    static int begun;
+    pthread_mutex_lock(&ui_lock);
+    double now = on ? ++begun : 0;
+    if (ui_state[ST_SPOKEN] != now) {
+        ui_state[ST_SPOKEN] = now;
+        ui_push_locked((ui_event){.kind = EV_SIZE});
+    }
+    pthread_mutex_unlock(&ui_lock);
+}
+
+static void JNICALL ui_java_asked(JNIEnv *env, jclass cls, jint id, jint what) {
+    (void)env, (void)cls;
+    ui_push((ui_event){.kind = EV_SPOKEN, .id = id, .a = what});
 }
 
 /* Says why the class did not load, with Java's own words for it. */
@@ -427,7 +449,13 @@ static void ui_input_made(ANativeActivity *activity) {
             ui_input_paste = ui_input_copy ? (*env)->GetStaticMethodID(env, cls, "paste", "()[B") : NULL;
             ui_input_menu = ui_input_paste ? (*env)->GetStaticMethodID(env, cls, "menu", "(IIIIII)V") : NULL;
             ui_input_no_menu = ui_input_menu ? (*env)->GetStaticMethodID(env, cls, "noMenu", "()V") : NULL;
-            if (!bound || !ui_input_no_menu) ui_input_failed(env, "its class lacks a method");
+            jclass spoken = bound && ui_input_no_menu ? (*env)->CallObjectMethod(env, loader, load, (*env)->NewStringUTF(env, "dev.uni.ui.UniSpoken")) : NULL;
+            JNINativeMethod told[] = {{"listens", "(Z)V", (void *)ui_java_listens}, {"asked", "(II)V", (void *)ui_java_asked}};
+            bound = spoken && !(*env)->ExceptionCheck(env) && (*env)->RegisterNatives(env, spoken, told, 2) == 0;
+            ui_spoken_row = bound ? (*env)->GetStaticMethodID(env, spoken, "row", "([B)V") : NULL;
+            ui_spoken_hover = ui_spoken_row ? (*env)->GetStaticMethodID(env, spoken, "hover", "(FFZ)V") : NULL;
+            if (ui_spoken_hover) ui_spoken = (*env)->NewGlobalRef(env, spoken);
+            if (!ui_spoken) ui_input_failed(env, "its class lacks a method");
             else ui_input = (*env)->NewGlobalRef(env, cls);
         }
     }
@@ -489,8 +517,17 @@ void uni_android_ui_destroyed(ANativeActivity *activity) {
 
 /* ---- Touch and keys. */
 
-static int ui_touch(const AInputEvent *event) {
+static int ui_touch(ANativeActivity *activity, const AInputEvent *event) {
     int32_t action = AMotionEvent_getAction(event);
+    int32_t hover = action & AMOTION_EVENT_ACTION_MASK;
+    if (hover == AMOTION_EVENT_ACTION_HOVER_ENTER || hover == AMOTION_EVENT_ACTION_HOVER_MOVE || hover == AMOTION_EVENT_ACTION_HOVER_EXIT) {
+        /* A finger that TalkBack lets explore the screen: it hears what is under it. */
+        JNIEnv *env = activity->env;
+        if (!ui_spoken) return 0;
+        (*env)->CallStaticVoidMethod(env, ui_spoken, ui_spoken_hover, (jfloat)AMotionEvent_getX(event, 0), (jfloat)AMotionEvent_getY(event, 0), (jboolean)(hover == AMOTION_EVENT_ACTION_HOVER_EXIT));
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return 1;
+    }
     size_t which = (size_t)((action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
     int kind = 0;
     size_t from = 0, to = 0;
@@ -541,7 +578,7 @@ int uni_android_ui_input(ANativeActivity *activity, const AInputEvent *event) {
     pthread_mutex_unlock(&ui_lock);
     if (!open) return 0;
     if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_MOTION) {
-        return (AInputEvent_getSource(event) & AINPUT_SOURCE_CLASS_POINTER) ? ui_touch(event) : 0;
+        return (AInputEvent_getSource(event) & AINPUT_SOURCE_CLASS_POINTER) ? ui_touch(activity, event) : 0;
     }
     if (AInputEvent_getType(event) != AINPUT_EVENT_TYPE_KEY) return 0;
     int32_t code = AKeyEvent_getKeyCode(event), action = AKeyEvent_getAction(event);
@@ -790,6 +827,16 @@ int32_t uni_android_ui_font(uint32_t c, int32_t weight, int32_t italic, int32_t 
     return axes;
 }
 
+/* What TalkBack reads, whole (UniSpoken.row). */
+void uni_android_ui_spoken(const uint8_t *row, int64_t len) {
+    JNIEnv *env = ui_java();
+    jbyteArray a = env ? ui_array(env, row, len) : NULL;
+    if (!a) return;
+    (*env)->CallStaticVoidMethod(env, ui_spoken, ui_spoken_row, a);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, a);
+}
+
 /* Leaves the app, as Back does when nothing in it takes it. */
 void uni_android_ui_finish(void) {
     pthread_mutex_lock(&ui_lock);
@@ -832,6 +879,8 @@ void uni_android_ui_menu(int32_t left, int32_t top, int32_t right, int32_t botto
 }
 
 void uni_android_ui_no_menu(void) {}
+
+void uni_android_ui_spoken(const uint8_t *row, int64_t len) { (void)row, (void)len; }
 
 const void *uni_android_ui_text(void) { return 0; }
 

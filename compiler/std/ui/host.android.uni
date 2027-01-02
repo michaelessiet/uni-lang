@@ -36,6 +36,7 @@ extern fn uni_android_ui_field(text: *u8, len: i64, from: i64, to: i64, kind: i3
 extern fn uni_android_ui_show()
 extern fn uni_android_ui_menu(left: i32, top: i32, right: i32, bottom: i32, can: i32, asked: i32)
 extern fn uni_android_ui_no_menu()
+extern fn uni_android_ui_spoken(row: *u8, len: i64)
 extern fn uni_android_ui_copy(text: *u8, len: i64)
 extern fn uni_android_ui_paste(len: *i64): *u8
 extern fn uni_android_ui_finish()
@@ -52,7 +53,8 @@ const ST_RIGHT = 7
 const ST_KEYBOARD = 8
 const ST_TEXT = 9
 const ST_STILL = 10
-const ST_COUNT = 11
+const ST_SPOKEN = 11
+const ST_COUNT = 12
 
 // Android's modifiers of a key (`AMETA_SHIFT_ON` and on).
 const META_SHIFT = 1
@@ -106,6 +108,16 @@ struct Host {
     /// Whether Android's toolbar for editing is up, and the time it was asked for last.
     menu_up: bool = false
     menu_asked: i64 = 0
+    /// For TalkBack (UniSpoken.java), which goes through the same row as VoiceOver (`spoken`): 0
+    /// while nobody listens, or the number of the time somebody began to; whether something
+    /// changed since the row was last made, when that was, and the row as it was sent; and the
+    /// number that each element keeps, by its path.
+    listened: i64 = 0
+    spoken_due: bool = true
+    spoken_when: f64 = 0
+    spoken_sent: String = ""
+    spoken_ids: Map<String, i64> = Map<String, i64>.new()
+    spoken_last: i64 = 0
     /// The frames presented.
     drawn: i64 = 0
     /// `UNI_UI_FPS=1`: the frames presented in the second so far, when it began, when the
@@ -127,6 +139,7 @@ fn steady_ms(): f64 {
 /// has a size, when the first frame is built once.
 fn rebuild(h: shared mut Host) {
     h.frame_due = true
+    h.spoken_due = true
     if h.opened {
         h.rt.rebuild()
     }
@@ -159,6 +172,11 @@ fn sync_state(h: shared mut Host) {
     var s: List<f64> = List<f64>.filled(0, ST_COUNT)
     unsafe {
         uni_android_ui_state(&s[0])
+    }
+    if s[ST_SPOKEN] as i64 != h.listened {
+        h.listened = s[ST_SPOKEN] as i64
+        h.spoken_sent = ""
+        h.spoken_due = true
     }
     const scale = if s[ST_DENSITY] > 0 { s[ST_DENSITY] } else { 1.0 }
     if s[ST_WIDTH] < 1 || s[ST_HEIGHT] < 1 {
@@ -301,6 +319,8 @@ fn take_events(h: shared mut Host): i32 {
                     h.rt.grip.gone_at = h.rt.now
                 }
             }
+            // TalkBack asks something of an element.
+            15 => spoken_asks(h, id, e[2] as i64)
             _ => {}
         }
     }
@@ -443,6 +463,7 @@ fn draw_window(h: shared mut Host) {
         return
     }
     h.frame_due = false
+    h.spoken_due = true
     const scale = h.rt.texts.scale
     const w = math.round(h.rt.width * scale) as i64
     const ht = math.round(h.rt.height * scale) as i64
@@ -571,6 +592,134 @@ fn sync_menu(h: shared mut Host) {
     }
 }
 
+/// How often the row is made again while something moves, in milliseconds.
+const SPOKEN_MS = 150.0
+
+/// Sends TalkBack the row of what it reads, when somebody listens and the row is another than it
+/// has.
+fn sync_spoken(h: shared mut Host) {
+    if h.listened == 0 || !h.spoken_due || !h.opened {
+        return
+    }
+    const now = steady_ms()
+    if animating(h.rt) && h.visible && now - h.spoken_when < SPOKEN_MS {
+        return
+    }
+    h.spoken_due = false
+    h.spoken_when = now
+    const row = spoken_row(h)
+    if row == h.spoken_sent {
+        return
+    }
+    unsafe {
+        const bytes = row.bytes().to_list()
+        uni_android_ui_spoken(&bytes[0], bytes.len)
+    }
+    h.spoken_sent = row
+}
+
+/// The row as UniSpoken.java reads it: what is on top of the rest, with its name, and each element:
+/// its number, what it is, what it is like and can do, its edges in the window's pixels, its name,
+/// its value, and what belongs in an empty field.
+fn spoken_row(h: shared mut Host): String {
+    const all = spoken(h.rt)
+    const scale = h.rt.texts.scale
+    var out: String = ""
+    if const top = covering(access_tree(h.rt)) {
+        out = "{top.path}\u{1f}{spoken_words(top.label)}"
+    }
+    out.push("\u{1e}")
+    var ids = Map<String, i64>.new()
+    for s in all {
+        var id = h.spoken_ids.get(s.path) ?? 0
+        if id == 0 {
+            h.spoken_last += 1
+            id = h.spoken_last
+        }
+        ids[s.path.copy()] = id
+        var hint: String = ""
+        for state in s.states {
+            if state.starts_with("placeholder \"") {
+                hint = state[13..state.len - 1].copy()
+            }
+        }
+        // An empty field's value is what belongs in it (spoken.uni): Android keeps the two apart.
+        const value = if hint.len > 0 && s.value == hint { "" } else { s.value.copy() }
+        var can = 0
+        for (bit, on) in [
+            (1, s.can("press")),
+            (2, s.can("focus")),
+            (4, s.can("increment")),
+            (8, s.can("decrement")),
+            (16, s.is("checked") || s.is("unchecked")),
+            (32, s.is("checked")),
+            (64, s.is("selected")),
+            (128, s.is("disabled")),
+            (256, s.is("secure")),
+            (512, s.beyond),
+            (1024, s.is("focused")),
+        ] {
+            if on {
+                can += bit
+            }
+        }
+        const f = s.frame
+        const edges = "{math.floor(f.x * scale) as i64}\u{1f}{math.floor(f.y * scale) as i64}\u{1f}{math.ceil((f.x + f.width) * scale) as i64}\u{1f}{math.ceil((f.y + f.height) * scale) as i64}"
+        out.push("{id}\u{1f}{spoken_kind(s.role)}\u{1f}{can}\u{1f}{edges}\u{1f}{spoken_words(s.label)}\u{1f}{spoken_words(value)}\u{1f}{spoken_words(hint)}\u{1e}")
+    }
+    h.spoken_ids = ids
+    return out
+}
+
+/// Words without the two characters that the row is put together with.
+fn spoken_words(s: str): String {
+    return s.replace("\u{1e}", " ").replace("\u{1f}", " ")
+}
+
+/// What an element is, as UniSpoken.java numbers them.
+fn spoken_kind(r: Role): i64 {
+    return match r {
+        Button | IconButton => 1
+        TextField => 2
+        TextArea => 3
+        Checkbox => 4
+        Radio => 5
+        Switch => 6
+        Slider => 7
+        Image | Video => 8
+        Heading => 9
+        Link => 10
+        Tab => 11
+        MenuItem => 12
+        Select => 13
+        Progress => 14
+        _ => 0
+    }
+}
+
+/// Does what TalkBack asks of an element by its number: 0 presses it, 1 and 2 make a slider more
+/// and less, and 3 brings it into sight as it is come to.
+fn spoken_asks(h: shared mut Host, id: i64, what: i64) {
+    var path: String = ""
+    for k in h.spoken_ids.keys() {
+        if h.spoken_ids.get(k) == Some(id) {
+            path = k.copy()
+        }
+    }
+    if path.len == 0 {
+        return
+    }
+    const did = match what {
+        0 => speak_perform(mut h.rt, path, "press")
+        1 => speak_perform(mut h.rt, path, "increment")
+        2 => speak_perform(mut h.rt, path, "decrement")
+        _ => speak_into_view(mut h.rt, path)
+    }
+    if did {
+        rebuild(h)
+    }
+}
+
 /// The focused field for the keyboard, of kind `FIELD_NONE` when nothing that has the focus
 /// takes text. Its text is there for fields that the keyboard edits.
 fn keyboard_field(mut rt: Runtime): KeyboardField {
@@ -651,6 +800,7 @@ fn turn(h: shared mut Host, to: f64, frame: bool): f64 {
     }
     sync_keyboard(h)
     sync_menu(h)
+    sync_spoken(h)
     if built {
         return 0
     }

@@ -3283,6 +3283,9 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
 - A finger held on text in such an app brings Android's own toolbar for editing,
   and the program hears how large the person reads and whether they asked for no
   animations. <!--§19/app-android-editing-->
+- TalkBack reads and works such a window as VoiceOver does on iOS: what is in
+  it in order, what is scrolled out of sight too, a dialog alone while it is
+  open, and each element as what it is. <!--§19/app-android-talkback-->
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,

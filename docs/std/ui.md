@@ -826,7 +826,11 @@ in a window says so in the app's log.
 - **How large the person reads**, and that they asked Android for no animations, are in
   `on_system`'s `text_scale` and `reduce_motion`.
 
-Not there yet: TalkBack, a loupe, notifications and opening files.
+TalkBack reads and works the window as VoiceOver does on an iPhone
+([accessibility](#accessibility)), and other tools that read the screen find its elements too. Nothing
+is made for them while none listens.
+
+Not there yet: a loupe, notifications and opening files.
 
 ## On macOS
 

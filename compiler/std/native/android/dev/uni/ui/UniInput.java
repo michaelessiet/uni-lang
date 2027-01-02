@@ -82,6 +82,7 @@ public final class UniInput extends View {
     static void make(Activity activity) {
         it = new UniInput(activity);
         activity.addContentView(it, new ViewGroup.LayoutParams(1, 1));
+        UniSpoken.make(activity);
         activity.getWindow().getDecorView().setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             public WindowInsets onApplyWindowInsets(View v, WindowInsets in) {
                 /* The window's own insets are these once this has returned. */
