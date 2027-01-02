@@ -2164,16 +2164,17 @@ fn android_talkback_on_a_device() {
             "Switch \"Sound\" off presses",
             "SeekBar \"Loudness, 5\"",
             "EditText \"Name, First and last\" = \"\" presses",
-            "Button \"Row 0\" presses",
-            "Button \"Row 29\" presses",
+            "TextView \"Row 0\" presses",
+            "TextView \"Row 29\" presses",
             "Button \"Delete\" presses",
         ],
     );
+    assert!(!tree.contains("\"Notes\""), "a title that nobody sees is read:\n{}", tree);
 
     // Worked by what is asked of an element, not by touch.
     let tree = read(&["press=Sound", "more=Loudness", "at=Row 20", "press=Row 20", "tree", "heard=TYPE_VIEW_ACCESSIBILITY_FOCUSED"]);
     has(&tree, &["Switch \"Sound\" on", "SeekBar \"Loudness, 6\""]);
-    assert!(tree.lines().any(|l| l.starts_with("| Button \"Row 20\" presses here")), "TalkBack is not at the row it went to:\n{}", tree);
+    assert!(tree.lines().any(|l| l.starts_with("| TextView \"Row 20\" presses here")), "TalkBack is not at the row it went to:\n{}", tree);
     assert!(tree.lines().any(|l| l.starts_with("heard TYPE_VIEW_ACCESSIBILITY_FOCUSED")), "{}", tree);
     for line in ["sound true", "loud 6", "row 20"] {
         assert!(log().lines().any(|l| l.trim() == line), "the app did not say `{}`:\n{}", line, log());
