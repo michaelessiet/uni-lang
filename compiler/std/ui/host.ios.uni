@@ -979,7 +979,8 @@ fn sync_safe_area(h: shared mut Host) {
     rebuild(h)
 }
 
-/// Dark mode, contrast and the accent colour, from the view's traits; whether they changed.
+/// Dark mode, contrast, the accent colour and how large the person reads, from the view's traits;
+/// whether they changed.
 fn read_system(h: shared mut Host): bool {
     const v = h.view ?? return false
     unsafe {
@@ -996,18 +997,34 @@ fn read_system(h: shared mut Host): bool {
         if apple.UIColor.tintColor().getRed_green_blue_alpha(&r, &g, &b, &a) {
             accent = Rgba { r: r, g: g, b: b, a: 1 }
         }
+        const larger = reading_scale(traits)
         const rt = h.rt
-        if dark == rt.dark && motion == rt.reduce_motion && transparency == rt.reduce_transparency && contrast == rt.increase_contrast && same_color(accent, rt.accent) {
+        if larger == rt.text_scale && dark == rt.dark && motion == rt.reduce_motion && transparency == rt.reduce_transparency && contrast == rt.increase_contrast && same_color(accent, rt.accent) {
             return false
         }
         h.rt.dark = dark
         h.rt.reduce_motion = motion
         h.rt.reduce_transparency = transparency
         h.rt.increase_contrast = contrast
+        h.rt.text_scale = larger
         h.rt.accent = accent
     }
     rebuild(h)
     return true
+}
+
+/// How large the person reads (Text Size, and the larger sizes of Accessibility), 1 being the
+/// size a phone comes with: what UIKit sets the text of a page in, which is 17 points then.
+fn reading_scale(traits: apple.UITraitCollection): f64 {
+    const body = apple.uikit_string(c"UIFontTextStyleBody") ?? return 1
+    unsafe {
+        const font = __objc<*void>(c"send:preferredFontForTextStyle:compatibleWithTraitCollection:", __objc<*void>(c"class:UIFont@UIKit"), body.raw(), traits.raw())
+        if font == null {
+            return 1
+        }
+        const size = __objc<f64>(c"send:pointSize", font)
+        return if size > 0 { size / 17 } else { 1 }
+    }
 }
 
 fn same_color(a: Rgba?, b: Rgba?): bool {
