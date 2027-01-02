@@ -1149,7 +1149,8 @@ Window("Mail", dock_badge: if self.unread > 0 { "{self.unread}" } else { "" }, d
 ```
 
 - **`dock_badge`** is the text on the program's icon in the Dock, a count or a word; none
-  when it is empty.
+  when it is empty. macOS shows an application's badge only when the user lets it post
+  notifications, so the first badge asks for that, as the first notification does.
 - **`dock_menu`** is the program's items in the menu the Dock shows for it, above the
   system's own (Options, Show All Windows, Hide, Quit): `MenuItem`s, `Divider()`s and
   submenus, as in the menu bar.
@@ -1183,7 +1184,7 @@ On macOS the badge is the Dock tile's `badgeLabel`, the Dock's items come from t
 application delegate's `applicationDockMenu:`, a status item is an `NSStatusItem` (its icon a
 template image drawn from the Lucide icon), the files and links come to
 `application:openURLs:`, and notifications go through `UNUserNotificationCenter`, whose
-framework is loaded when the first is posted. Only an application, built with `uni build
+framework is loaded when the first is posted, or the first badge set. Only an application, built with `uni build
 --app` and signed, can post notifications: a program run on its own (`uni run`) says so on
 standard error the first time, and goes on without them. While the program is in front its
 notifications show as they do when it is not, as banners. All of it goes when `ui.run`
