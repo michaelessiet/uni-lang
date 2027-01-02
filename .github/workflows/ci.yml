@@ -240,7 +240,16 @@ jobs:
         working-directory: compiler
         env:
           UNI_ANDROID_DEVICE: "1"
+          UNI_ANDROID_PICTURES: ${{ github.workspace }}/pictures
         run: cargo test --release --test build on_a_device -- --nocapture --test-threads 1
+      # What the window test saw on the screen, to look at.
+      - name: Keep the pictures of the screen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-pictures
+          path: pictures/
+          if-no-files-found: ignore
 
   editors:
     name: Editors and highlighters

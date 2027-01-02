@@ -1359,9 +1359,10 @@ fn files_for_some_systems() {
 }
 
 /// The `ui` module's host is the file for the system built for (host.macos.uni on macOS,
-/// host.ios.uni on iOS, host.uni elsewhere), so the AppKit code is in a macOS program only,
+/// host.ios.uni on iOS, host.android.uni on Android, host.uni elsewhere), so the AppKit code is in a macOS program only,
 /// and checked for macOS from any machine. A program for iOS links Foundation and Metal, which
-/// iOS has, and no AppKit, and its `ui.run` starts the UIKit host (`UIApplicationMain`). §12.2/target-files
+/// iOS has, and no AppKit, and its `ui.run` starts the UIKit host (`UIApplicationMain`); one for
+/// Android waits for what its activity hears (compiler/std/native/ui_android.c). §12.2/target-files
 #[test]
 fn ui_host_for_each_system() {
     let s = Scratch::new(
@@ -1385,6 +1386,9 @@ fn ui_host_for_each_system() {
     assert!(!ios.contains("std_ui__place_traffic_lights") && !ios.contains("AppKit") && !ios.contains("OBJC_CLASS_$_NSWindow"));
     assert!(ios.contains("UIApplicationMain") && ios.contains("\\\"UIKit\\\"") && ios.contains("\\\"Foundation\\\"") && ios.contains("\\\"Metal\\\""));
     assert!(!ios.contains("the iOS window host is not built yet"));
+    let android = c_for("aarch64-linux-android");
+    assert!(android.contains("uni_android_ui_wait") && !android.contains("UIApplicationMain"));
+    assert!(!c_for("x86_64-linux-gnu").contains("uni_android_ui_wait"));
 }
 
 /// A project's `assets` folder: read by path under `uni run`, from the folder so that a change

@@ -442,7 +442,9 @@ or `Rgb(r, g, b, a)` and `Hex("#366ffb")`. `ui.light()` and `ui.dark()` are the 
   run on it, so a test sees the same frames each run.
 - **`ui.run(App {})`** in a program built for macOS opens a window ([below](#on-macos)) and
   returns when it is closed: the window code is the module's file for macOS,
-  `ui/host.macos.uni`, which a build for another system leaves out. Elsewhere, or with `UNI_UI_HEADLESS`, `UNI_UI_DUMP` or `UNI_UI_RENDER` set, it
+  `ui/host.macos.uni`, which a build for another system leaves out. An app for iOS or Android
+  has a window too, the whole screen (`ui/host.ios.uni`, and `ui/host.android.uni`,
+  [below](#on-android)). Elsewhere, or with `UNI_UI_HEADLESS`, `UNI_UI_DUMP` or `UNI_UI_RENDER` set, it
   builds, lays out and paints the first frame, then returns, as the headless platform has no
   input of its own. With `UNI_UI_DUMP=layout` or `scene` it prints that frame;
   with `UNI_UI_RENDER=out.png` it draws the frame with the GPU and writes it as a PNG file (or
@@ -792,6 +794,30 @@ struct Shell implements ui.Component {
   selected, and anything sent to the program (typing), end it.
 - **Scrollback.** The wheel, and Shift with Page Up and Page Down, scroll back through the
   scrollback; input scrolls to the bottom again.
+
+## On Android
+
+An app made with `uni build --app --target android` ([Android apps](../guide/building.md#android-apps))
+draws in its window with Vulkan, through a swapchain, at the display's refresh while something
+moves, as fast as the display goes, and not at all at rest. A device whose Vulkan cannot present
+in a window says so in the app's log.
+
+- **The edges.** The window is the whole screen, behind the system's bars. What they, a camera in
+  the screen and the on-screen keyboard cover is the window's safe area, as on iOS: the content of
+  a `Window` keeps clear of it, and with `safe_area: false` reaches the edges.
+- **Touch** is as on iOS: taps, long presses, scrolling with momentum, swipes and pinches.
+- **Turning the phone** lays the window out for its new size and draws it before Android shows it;
+  the program goes on, as it does when the app is away, where nothing is drawn.
+- **Back** presses Escape where that does something (an open menu, popover or dialog, or a binding
+  of `"escape"` around the focus), and otherwise leaves the app.
+- **Keys** of a keyboard connected to the phone are the chords of `on_key`, with Ctrl as `cmd`,
+  except in a `Terminal`, where Ctrl is itself. The on-screen keyboard comes up while a text field
+  has the focus, and types as such a keyboard does, a key at a time.
+- **Dark mode** and the display's density are followed as they change.
+
+Not there yet: the keyboard's suggestions, swiping and composition, the clipboard, the system's
+fonts (text is set in the bundled ones), TalkBack and the size of text set in the system's
+settings.
 
 ## On macOS
 
@@ -1969,7 +1995,7 @@ fn main(): Result<void> {
 | `device.read(target)` | The target's pixels as an `Image`: RGBA, rows from the top, alpha premultiplied. On Vulkan a frame ends with its pixels copied out in the same submission, so this waits for nothing more |
 | `unsafe device.read_into(target, pixels, row_bytes, bgra: false)` | The same pixels written into memory the caller has: rows `row_bytes` apart, blue, green, red, alpha when `bgra` (as an X11 or Windows image of 32 bits a pixel) |
 | `device.prepare_window()` | Starts making the pipelines that draw in a window on a worker thread, as the hosts do once the device is open, so that the first frame does not make them; it waits for those not ready yet. Nothing on a Vulkan device, whose pipelines are made as it opens |
-| `unsafe device.window_surface(window, mailbox: false)` | On Linux, the BSDs and Android, a `Surface`: a window this Vulkan device presents frames in through a swapchain. `window` is a `gpu.NativeWindow`: `Xlib(display, window)`, `Xcb(connection, window)` `Wayland(display, surface)` or `Android(window)`, the C pointers and ids of a window the program made or was given. Frames wait for the display's refresh (FIFO), or with `mailbox` replace one not yet shown where the window system can (`surface.mailbox` says which). An error where the loader or driver lacks `VK_KHR_xlib_surface`, `VK_KHR_xcb_surface`, `VK_KHR_wayland_surface` or `VK_KHR_android_surface`, or `VK_KHR_swapchain`; each is optional, and nothing more is linked |
+| `unsafe device.window_surface(window, mailbox: false)` | On Linux, the BSDs and Android, a `Surface`: a window this Vulkan device presents frames in through a swapchain. `window` is a `gpu.NativeWindow`: `Xlib(display, window)`, `Xcb(connection, window)`, `Wayland(display, surface)` or `Android(window)`, the C pointers and ids of a window the program made or was given. Frames wait for the display's refresh (FIFO), or with `mailbox` replace one not yet shown where the window system can (`surface.mailbox` says which). An error where the loader or driver lacks `VK_KHR_xlib_surface`, `VK_KHR_xcb_surface`, `VK_KHR_wayland_surface` or `VK_KHR_android_surface`, or `VK_KHR_swapchain`; each is optional, and nothing more is linked |
 | `device.surface(layer)` | On Apple's systems, a `Surface` of a window's `CAMetalLayer`, for a Metal device |
 | `device.present(mut frame, surface, wait: false)` | Draws a frame (finishing it) in the surface's next image, at the frame's size, and presents it, without waiting for the GPU unless `wait` (then it returns once the frame is drawn and presented). On Vulkan two frames are in flight: the frame is recorded while the one before is drawn, and is drawn in a target of the surface's, then copied into the swapchain's image (which turns RGBA into the window's order); a thread of the device's presents it, as Mesa's software presenting waits there for the frame. The swapchain is made again when the frame's size or the window's changes. A window with no image to show it in (minimized) shows nothing |
 | `gpu.Frame.new(width, height, clear:)` | What to draw, in device pixels from the top left, in order |

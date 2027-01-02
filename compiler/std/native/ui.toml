@@ -2,6 +2,11 @@
 # is (SPEC.md section 12.1): its default fonts, Noto Sans and, for terminals, Noto Sans Mono,
 # Regular and Bold, cut down, held as C arrays in ui_font.c, which
 # compiler/third_party/fonts/make_fonts.py writes. `$third_party` is the folder of vendored
-# sources (compiler/third_party).
+# sources (compiler/third_party) and `$std` this one, as the build cache holds it. On Android,
+# ui_android.c hands the program what an app's activity hears of its window
+# (compiler/std/ui/host.android.uni).
 [native]
 sources = ["$third_party/fonts/ui_font.c"]
+
+[native.target.android]
+sources = ["$std/ui_android.c"]

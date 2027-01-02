@@ -10,10 +10,10 @@
  * Drawing is Vulkan 1.0 with no extension, so lavapipe (Mesa's software Vulkan, which the
  * tests use), desktop drivers, Android and MoltenVK all run it. One device, one queue: a frame
  * drawn offscreen is recorded, submitted and waited for, as a headless renderer and its tests
- * want; the process keeps one instance once it has one. On Linux and the BSDs a device also
- * presents in windows of X11 and Wayland, through the extensions of a surface and a swapchain
- * where the loader and driver have them ("Presenting in a window", below): there two frames
- * are in flight, each with a command buffer of its own. */
+ * want; the process keeps one instance once it has one. A device also presents in windows
+ * of X11, Wayland and Android, through the extensions of a surface and a swapchain where the
+ * loader and driver have them ("Presenting in a window", below): there two frames are in
+ * flight, each with a command buffer of its own. */
 
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
@@ -1466,7 +1466,7 @@ void uni_gpu_finish(G *g) {
 
 /* ---- Presenting in a window
  *
- * A surface is a window of X11 (by Xlib or XCB) or Wayland that the device presents frames in
+ * A surface is a window of X11 (by Xlib or XCB), Wayland or Android that the device presents in
  * through a swapchain (VK_KHR_surface, VK_KHR_swapchain), each optional: the instance has the
  * extensions the loader has. A frame is drawn into the surface's own target, as offscreen,
  * then blitted into the swapchain's image, which turns RGBA into the window's order, and
@@ -1723,6 +1723,20 @@ static void image_barrier(G *g, VkImage image, VkImageLayout from, VkImageLayout
     g->vkCmdPipelineBarrier(g->cur->cmd, src_stage, dst_stage, 0, 0, NULL, 0, NULL, 1, &b);
 }
 
+/* Whether a surface that presents, but not as it best could, needs its swapchain made again. On
+ * Android it does when the window's size is another: a phone on its side says so of every frame
+ * that the system turns (`swapchain_make`), and a new swapchain would be told the same. */
+static int out_of_shape(G *g, S *s) {
+#if defined(__ANDROID__)
+    VkSurfaceCapabilitiesKHR caps;
+    if (g->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g->physical, s->surface, &caps) != VK_SUCCESS) return 1;
+    return caps.currentExtent.width != s->extent.width || caps.currentExtent.height != s->extent.height;
+#else
+    (void)g, (void)s;
+    return 1;
+#endif
+}
+
 /* The thread that presents: each frame given, as soon as it is given. */
 static void *present_main(void *arg) {
     G *g = arg;
@@ -1744,9 +1758,10 @@ static void *present_main(void *arg) {
         pthread_mutex_lock(&g->queue_lock);
         VkResult r = g->vkQueuePresentKHR(g->queue, &info);
         pthread_mutex_unlock(&g->queue_lock);
+        int stale = r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && out_of_shape(g, s));
         pthread_mutex_lock(&g->present_lock);
-        if (r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_OUT_OF_DATE_KHR) s->stale = 1;
-        else if (r != VK_SUCCESS) s->failed = r;
+        if (stale) s->stale = 1;
+        else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) s->failed = r;
         g->present_surface = NULL;
         pthread_cond_broadcast(&g->present_cond);
     }
@@ -1789,7 +1804,7 @@ static int acquire(G *g, S *s, int32_t width, int32_t height, uint32_t *image) {
         pthread_mutex_lock(&g->queue_lock);
         VkResult r = g->vkAcquireNextImageKHR(g->device, s->swapchain, UINT64_MAX, g->cur->acquired, VK_NULL_HANDLE, image);
         pthread_mutex_unlock(&g->queue_lock);
-        if (r == VK_SUBOPTIMAL_KHR) s->stale = 1;
+        if (r == VK_SUBOPTIMAL_KHR) s->stale |= out_of_shape(g, s);
         else if (r == VK_ERROR_OUT_OF_DATE_KHR) {
             s->stale = 1;
             continue;
@@ -1870,13 +1885,12 @@ int32_t uni_gpu_present(G *g, S *s, int32_t width, int32_t height, const float *
 
 #else
 
-/* Apple's systems present with Metal (compiler/std/ui/metal.uni), and Android has no surface
- * here yet. */
+/* Apple's systems present with Metal (compiler/std/ui/metal.uni). */
 typedef struct uni_gpu_surface S;
 
 S *uni_gpu_surface(G *g, int32_t system, void *display, uint64_t window, int32_t mailbox) {
     (void)system, (void)display, (void)window, (void)mailbox;
-    snprintf(g->error, sizeof g->error, "Vulkan presents in windows only on Linux and the BSDs");
+    snprintf(g->error, sizeof g->error, "Vulkan presents in no window on Apple's systems");
     return NULL;
 }
 
@@ -1889,7 +1903,7 @@ int32_t uni_gpu_surface_mailbox(G *g, S *s) {
 
 int32_t uni_gpu_present(G *g, S *s, int32_t width, int32_t height, const float *data, int64_t data_len, const float *clips, int64_t clip_count, const float *params, int64_t params_len, const int32_t *ops, int64_t ops_len) {
     (void)s, (void)width, (void)height, (void)data, (void)data_len, (void)clips, (void)clip_count, (void)params, (void)params_len, (void)ops, (void)ops_len;
-    snprintf(g->error, sizeof g->error, "Vulkan presents in windows only on Linux and the BSDs");
+    snprintf(g->error, sizeof g->error, "Vulkan presents in no window on Apple's systems");
     return -1;
 }
 

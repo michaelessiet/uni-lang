@@ -60,6 +60,7 @@ const STD_FILES: &[(&str, &str)] = &[
     ("gpu.c", include_str!("../std/native/gpu.c")),
     ("gpu_shaders.h", include_str!("../std/native/gpu_shaders.h")),
     ("gpu_msl.h", include_str!("../std/native/gpu_msl.h")),
+    ("ui_android.c", include_str!("../std/native/ui_android.c")),
     ("treesitter.c", include_str!("../std/native/treesitter.c")),
 ];
 
