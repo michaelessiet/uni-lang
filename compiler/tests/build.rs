@@ -1467,6 +1467,8 @@ fn android_edit_on_a_device() {
     let _ = Command::new("adb").args(["uninstall", "dev.example.notes"]).output();
     adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
     adb(&["shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1"]);
+    // Android's own keyboard offers to suggest contacts' names where its suggestions go, until it may.
+    let _ = Command::new("adb").args(["shell", "pm", "grant", "com.android.inputmethod.latin", "android.permission.READ_CONTACTS"]).output();
     let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
     let all = || adb(&["logcat", "-d", "-T", &since, "-v", "brief"]);
     // What the app said that starts with `what`, in order.
@@ -1537,7 +1539,7 @@ fn android_edit_on_a_device() {
     pause(2000);
     keep("suggestions-before");
     let mut rows: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
-    let mut y = h * 0.66;
+    let mut y = h * 0.72;
     while y < h * 0.9 {
         let had = told("one ").len();
         tap(w * 0.45, y);
