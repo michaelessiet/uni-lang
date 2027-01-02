@@ -4082,6 +4082,7 @@ impl<'a> Gen<'a> {
         self.generate_needed();
         let mut main = if self.patch.is_some() { String::new() } else { self.main_fn() };
         if self.opts.android_app {
+            main.push_str(include_str!("android_tls_dex.h"));
             main.push_str(include_str!("android_app.c"));
         }
         self.generate_needed();

@@ -162,7 +162,8 @@ cortex-a76 ./app`: with its default, which has every newer instruction, Android'
 chooses ones qemu emulates slowly. `uni build --app --target android` puts a program in an
 APK, with an icon, that a phone installs ([Android apps](#android-apps)); a window drawn with
 Vulkan comes next (docs/proposals/platforms.md). Android does not let programs load its own OpenSSL and SQLite,
-so TLS (`net`, `http` over https) and `sqlite` do not work there yet; zlib does.
+so `sqlite` does not work there yet, and TLS (`net`, `http` over https) only for clients in an app,
+through Java's ([net](../std/net.md#tls)); zlib does.
 
 ### iOS
 
