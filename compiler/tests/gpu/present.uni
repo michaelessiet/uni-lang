@@ -1,0 +1,92 @@
+// Run by compiler/tests/gpu.rs on an Xvfb display: frames presented in an X11 window through
+// Vulkan's swapchain (`gpu.Device.window_surface`, `present`) show the pixels that the same
+// frames drawn offscreen have, before and after the window is resized, with two frames in
+// flight.
+@experimental import ui.gpu
+import c "present_x11.h" link "X11"
+
+/// A frame of `w` by `h` pixels, different for each `k`.
+fn frame(w: i64, h: i64, k: i64): gpu.Frame {
+    var f = gpu.Frame.new(w, h, clear: gpu.Color { r: 1, g: 1, b: 1 })
+    const x = (k * 7 % w) as f64
+    f.quad(gpu.Rect { x: x, y: 4, width: 20, height: 12 }, gpu.Color { r: 0.9, g: 0.2, b: 0.1 }, radii: gpu.Corners.all(4))
+    f.quad(gpu.Rect { x: 6, y: 18, width: w as f64 - 12, height: 10 }, gpu.Color { r: 0.1, g: 0.4, b: 0.9, a: 0.6 }, border: gpu.Color { g: 0.5 }, widths: gpu.Edges.all(1))
+    f.shadow(gpu.Rect { x: 10, y: 30, width: 24, height: 10 }, gpu.Corners.all(3), 6, gpu.Color { a: 0.5 })
+    return f
+}
+
+/// Waits until the window shows `want` (RGBA, from the offscreen target): the frame is
+/// presented by a thread of the renderer's, after the GPU has drawn it.
+fn shows(d: *c.Display, win: u64, want: gpu.Image): bool {
+    var got = List<u8>.filled(0, want.width * want.height * 3)
+    for _ in 0..200 {
+        unsafe {
+            if c.present_grab(d, win as c.Window, want.width as u32, want.height as u32, &got[0]) != 0 {
+                return false
+            }
+        }
+        var same = true
+        for i in 0..want.width * want.height {
+            if got[i * 3] != want.pixels[i * 4] || got[i * 3 + 1] != want.pixels[i * 4 + 1] || got[i * 3 + 2] != want.pixels[i * 4 + 2] {
+                same = false
+                break
+            }
+        }
+        if same {
+            return true
+        }
+        unsafe {
+            c.present_sleep_ms(10)
+        }
+    }
+    return false
+}
+
+fn main(): Result<void> {
+    unsafe {
+        const d = c.XOpenDisplay(null)
+        if d == null {
+            return error("no X display")
+        }
+        const done = presents(d)
+        // The surfaces and the device are closed: the display can be.
+        _ = c.XCloseDisplay(d)
+        return done
+    }
+}
+
+unsafe fn presents(d: *c.Display): Result<void> {
+    const device = gpu.open(software: true)?
+    unsafe {
+        const win = c.present_window(d, 64, 48) as u64
+        const surface = device.window_surface(gpu.NativeWindow.Xlib(d as *void, win))?
+        var sizes = [(64, 48), (80, 40)]
+        for at, size in sizes {
+            const (w, h) = size
+            if at > 0 {
+                c.present_resize(d, win as c.Window, w as u32, h as u32)
+            }
+            // Frames in a row, so that both slots are used and frames are in flight.
+            for k in 0..5 {
+                var f = frame(w, h, k)
+                _ = device.present(mut f, surface)?
+            }
+            const target = device.target(w, h)?
+            var f = frame(w, h, 4)
+            _ = device.render(mut f, target)?
+            const want = device.read(target)?
+            print("{w}x{h}: {if shows(d, win, want) { "the window shows the frame" } else { "the window shows other pixels" }}")
+        }
+        // In another window, a surface in mailbox mode where the window system has it, else
+        // one that waits for the display: either presents.
+        const win2 = c.present_window(d, 80, 40) as u64
+        const other = device.window_surface(gpu.NativeWindow.Xlib(d as *void, win2), mailbox: true)?
+        var f = frame(80, 40, 2)
+        _ = device.present(mut f, other)?
+        const target = device.target(80, 40)?
+        var g = frame(80, 40, 2)
+        _ = device.render(mut g, target)?
+        print("mailbox asked: {if shows(d, win2, device.read(target)?) { "the window shows the frame" } else { "the window shows other pixels" }}")
+    }
+    return
+}

@@ -122,8 +122,10 @@ pub const STD_SYSTEM_PARTS: &[(&str, &[(&str, &str)])] = &[(
     &[
         ("ui/host.macos.uni", include_str!("../std/ui/host.macos.uni")),
         ("ui/host.ios.uni", include_str!("../std/ui/host.ios.uni")),
+        ("ui/host.android.uni", include_str!("../std/ui/host.android.uni")),
         ("ui/host.uni", include_str!("../std/ui/host.uni")),
         ("ui/system_fonts.apple.uni", include_str!("../std/ui/system_fonts.apple.uni")),
+        ("ui/system_fonts.android.uni", include_str!("../std/ui/system_fonts.android.uni")),
         ("ui/system_fonts.uni", include_str!("../std/ui/system_fonts.uni")),
     ],
 )];

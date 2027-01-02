@@ -22,7 +22,7 @@ macOS, iOS and Android, and replaces its non-goal of Windows and desktop Linux.
 | Linux x86_64, aarch64, riscv64 | Built and run in CI (`docs/guide/building.md`) |
 | macOS x86_64, aarch64 | Built and run in CI; `ui` windows with AppKit and Metal; `uni build --app` makes a `.app` (#30) |
 | Windows | Refused by `toolchain::parse_target`: the runtime has no Windows code |
-| Android aarch64, x86_64 | Command-line programs built with the NDK (`--target android`, Android 10 and later); static builds run on Linux in CI, aarch64 under qemu. APKs with `uni build --app --target android`, run on an Android 10 emulator in CI; no window yet |
+| Android aarch64, x86_64 | Command-line programs built with the NDK (`--target android`, Android 10 and later); static builds run on Linux in CI, aarch64 under qemu. APKs with `uni build --app --target android`, run on an Android 10 emulator in CI; `ui` draws in the app's window, with touch, turning and the on-screen keyboard's keys |
 | iOS | Refused by `toolchain::parse_target` |
 | `ui` | macOS, and a headless Linux renderer (Vulkan on lavapipe) for tests. The macOS layer is `ui/host.macos.uni`, taken only when building for macOS; every other system takes `ui/host.uni`, which paints headless |
 | Native code | `[native.target.OS]` in `uni.toml` for `linux`, `macos`, `android`, `ios` |
