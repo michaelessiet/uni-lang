@@ -966,7 +966,7 @@ struct App implements ui.Component {
     @state two: String = \"\"
 
     fn view(self): ui.View<App> {
-        return Window(\"Notes\", on_active: (mut me, on) => print(\"active {on}\")) {
+        return Window(\"Notes\") {
             Column(grow: 1, padding: 10, gap: 10, background: Hex(\"#ffffff\")) {
                 TextField(self.one, label: \"One\", height: 60, on_change: (mut me, v) => me.first(v))
                 TextField(self.two, label: \"Two\", height: 60, on_change: (mut me, v) => me.second(v))
@@ -1491,8 +1491,20 @@ fn android_edit_on_a_device() {
         adb(&["shell", "monkey", "-p", "dev.example.notes", "-f", "/data/local/tmp/uni.txt", "1"])
     };
     adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
-    wait("active ", &|t| t.last().is_some_and(|l| l == "true"));
-    pause(2000);
+    // Drawn once the place under the fields is blue.
+    let started = std::time::Instant::now();
+    loop {
+        let out = Command::new("adb").args(["exec-out", "screencap"]).output().unwrap().stdout;
+        let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().unwrap()) as usize;
+        let (w, h) = (word(0), word(4));
+        let pixel = &out[out.len() - w * h * 4 + (h * 6 / 10 * w + w / 2) * 4..][..3];
+        if pixel[2] > 200 && pixel[0] < 60 && pixel[1] < 60 {
+            break;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "the window drew nothing:\n{}", all());
+        pause(500);
+    }
+    pause(1000);
     let density = adb(&["shell", "wm", "density"]).split_whitespace().last().unwrap().parse::<f64>().unwrap() / 160.0;
     let size = adb(&["shell", "wm", "size"]);
     let (w, h) = size.split_whitespace().last().unwrap().split_once('x').map(|(w, h)| (w.parse::<f64>().unwrap(), h.parse::<f64>().unwrap())).unwrap();
