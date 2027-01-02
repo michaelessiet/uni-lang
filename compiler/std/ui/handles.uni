@@ -1,0 +1,411 @@
+// ---- Text under a finger: the two handles at the ends of what is selected, the caret that goes
+// with a finger held on it, and the edit menu (Cut, Copy, Paste, Select, Select All). The handles
+// are drawn with the text, so they move with it at every frame; the menu, and the loupe over the
+// finger, are the system's, which the platform shows from what is said here (`Grip`).
+
+/// What a finger moves in text.
+enum GripMode {
+    Nothing
+    /// The caret of a field, held.
+    Caret
+    /// An end of what is selected: the other stays.
+    Edge
+}
+
+/// A handle as it is drawn: the text it is in, the end of the selection (a caret's place), and
+/// whether its knob is above it, as the first one's is.
+struct Handle {
+    path: String
+    at: Rect
+    above: bool
+}
+
+/// Something the edit menu does.
+pub enum EditAction { Cut, Copy, Paste, Select, SelectAll }
+
+struct Grip {
+    mode: GripMode = Nothing
+    /// From the finger to what it moves, and where that is now.
+    dx: f64 = 0
+    dy: f64 = 0
+    x: f64 = 0
+    y: f64 = 0
+    /// In a field, the end that stays.
+    anchor: i64 = 0
+    /// The handles, as they were last worked out for a frame.
+    handles: List<Handle> = []
+    /// Whether the edit menu is to show, a number that changes with each time it is asked for,
+    /// and whether the finger that is down now took it away.
+    menu: bool = false
+    asked: i64 = 0
+    dismissed: bool = false
+    /// When the platform's menu went by itself, as at a touch outside it.
+    gone_at: f64 = -1000000
+}
+
+/// How near a handle a finger takes hold of it, and how large its knob is.
+const HANDLE_REACH: f64 = 22
+const HANDLE_KNOB: f64 = 10
+const HANDLE_WIDTH: f64 = 2
+
+/// The field with the focus, when it is one whose text a finger selects.
+fn grip_field(rt: Runtime): Node? {
+    const f = find(rt.tree, rt.focus) ?? return None
+    return if (f.kind == TextField || f.kind == TextArea) && !f.style.disabled { Some(f) } else { None }
+}
+
+/// Both ends of what is selected, in the focused field or else in selectable text, where they
+/// are in sight.
+fn handles_now(mut rt: Runtime): List<Handle> {
+    var out: List<Handle> = []
+    if !rt.fingers {
+        return out
+    }
+    if const f = grip_field(rt) {
+        const st = rt.field_state(f)
+        if !st.sel.is_empty() && st.composing.len == 0 {
+            const v = rt.field_view(f)
+            const r = f.frame
+            for (k, at) in [(0, st.sel.start()), (1, st.sel.end())] {
+                // At a line's end, the place after its last letter and not before the next one's.
+                const c = v.layout.caret(shown_offset(f, st, at), k == 1)
+                const rect = Rect { x: v.x + c.x, y: v.y + c.y, width: HANDLE_WIDTH, height: c.height }
+                if rect.x >= r.x - 1 && rect.x <= r.x + r.width + 1 && rect.y + c.height / 2 >= r.y && rect.y + c.height / 2 <= r.y + r.height {
+                    out.push(Handle { path: f.path.copy(), at: rect, above: k == 0 })
+                }
+            }
+            return out
+        }
+    }
+    if rt.text_selection.path.len == 0 {
+        return out
+    }
+    const parts = selected_parts(rt)
+    if parts.len == 0 || selected_text(rt) == None {
+        return out
+    }
+    for k in 0..2 {
+        const part = if k == 0 { parts[0].copy() } else { parts[parts.len - 1].copy() }
+        const n = find(rt.tree, part.path) ?? continue
+        const (l, ox, oy) = selectable_layout(mut rt, n)
+        const end = if part.end < 0 { selectable_text(rt, n).len } else { part.end }
+        const c = l.caret(if k == 0 { part.start } else { end }, k == 1)
+        const rect = Rect { x: ox + c.x, y: oy + c.y, width: HANDLE_WIDTH, height: c.height }
+        if const s = selection_scroller(rt) {
+            if rect.y + c.height / 2 < s.frame.y || rect.y + c.height / 2 > s.frame.y + s.frame.height {
+                continue
+            }
+        }
+        out.push(Handle { path: part.path, at: rect, above: k == 0 })
+    }
+    return out
+}
+
+/// The handles of a text or a field, over it.
+fn paint_handles(rt: Runtime, n: Node, t: Theme, mut scene: Scene) {
+    for h in rt.grip.handles {
+        if h.path != n.path {
+            continue
+        }
+        const x = snap(h.at.x - HANDLE_WIDTH / 2)
+        scene.commands.push(Quad(Rect { x: x, y: h.at.y, width: HANDLE_WIDTH, height: h.at.height }, t.accent, None, 0, 1))
+        const y = if h.above { h.at.y - HANDLE_KNOB + 1 } else { h.at.y + h.at.height - 1 }
+        scene.commands.push(Quad(Rect { x: x + HANDLE_WIDTH / 2 - HANDLE_KNOB / 2, y: y, width: HANDLE_KNOB, height: HANDLE_KNOB }, t.accent, None, 0, HANDLE_KNOB / 2))
+    }
+}
+
+/// Whether nothing lies over a point of a text or a field: no dialog, menu or other view.
+fn grip_bare(rt: Runtime, path: str, x: f64, y: f64): bool {
+    const n = find(rt.tree, path) ?? return false
+    if n.kind == TextField || n.kind == TextArea {
+        return rt.hit(x, y) == path
+    }
+    return selectable_at(rt, x, y) == Some(path.copy())
+}
+
+/// A finger went down: on a handle, it takes hold of that end of the selection. Whether it did.
+fn grip_down(mut rt: Runtime, x: f64, y: f64): bool {
+    rt.grip.dismissed = rt.grip.menu || rt.now - rt.grip.gone_at < 60
+    rt.grip.menu = false
+    rt.fingers = true
+    const all = handles_now(mut rt)
+    var best = -1
+    var near = HANDLE_REACH
+    for i, h in all {
+        // From the line between the top of the handle and its bottom, with its knob.
+        const top = h.at.y - if h.above { HANDLE_KNOB } else { 0 }
+        const bottom = h.at.y + h.at.height + if h.above { 0 } else { HANDLE_KNOB }
+        const dy = if y < top { top - y } else if y > bottom { y - bottom } else { 0.0 }
+        const d = distance(x - h.at.x, dy)
+        if d < near && grip_bare(rt, h.path, h.at.x + if h.above { 1 } else { -1 }, h.at.y + h.at.height / 2) {
+            near = d
+            best = i
+        }
+    }
+    if best < 0 {
+        return false
+    }
+    const h = all[best].copy()
+    hold_edge(mut rt, h.above)
+    rt.grip.dx = h.at.x - x
+    rt.grip.dy = h.at.y + h.at.height / 2 - y
+    rt.grip.x = h.at.x
+    rt.grip.y = h.at.y + h.at.height / 2
+    return true
+}
+
+/// The start of the selection, or its end, is the one that moves from now on; the other stays.
+fn hold_edge(mut rt: Runtime, start: bool) {
+    rt.grip.mode = Edge
+    if const f = grip_field(rt) {
+        const st = rt.field_state(f)
+        if !st.sel.is_empty() {
+            rt.grip.anchor = if start { st.sel.end() } else { st.sel.start() }
+            return
+        }
+    }
+    const parts = selected_parts(rt)
+    if parts.len == 0 {
+        rt.grip.mode = Nothing
+        return
+    }
+    const first = parts[0].copy()
+    const last = parts[parts.len - 1].copy()
+    var last_end = last.end
+    if last_end < 0 {
+        last_end = selectable_text(rt, find(rt.tree, last.path) ?? return).len
+    }
+    // Begun again from the end that stays, to the one that moves.
+    const stays = if start { (last.path.copy(), last_end) } else { (first.path.copy(), first.start) }
+    const moves = if start { (first.path.copy(), first.start) } else { (last.path.copy(), last_end) }
+    const region = rt.text_selection.region.copy()
+    rt.text_selection = TextSelection { path: stays.0.copy(), sel: text.Selection.at(stays.1), dragging: true, region: region.copy(), from_row: list_row(rt, region, stays.0) }
+    select_to(mut rt, moves.0, moves.1, !start)
+}
+
+/// The finger that holds an end, or the caret, moved.
+fn grip_move(mut rt: Runtime, x: f64, y: f64) {
+    const px = x + rt.grip.dx
+    const py = y + rt.grip.dy
+    rt.grip.x = px
+    rt.grip.y = py
+    if const f = grip_field(rt) {
+        if rt.text_selection.path.len == 0 {
+            var st = rt.field_state(f)
+            // Past the top or the bottom of a long text, a line further at a time.
+            const r = f.frame
+            const at = rt.field_hit(f, math.max(r.x, math.min(px, r.x + r.width)), if f.kind == TextField { r.y + r.height / 2 } else { py })
+            if rt.grip.mode == Caret {
+                st.sel = text.Selection { anchor: at.offset, focus: at.offset, upstream: at.upstream }
+            } else if at.offset != rt.grip.anchor {
+                st.sel = text.Selection { anchor: rt.grip.anchor, focus: at.offset, upstream: at.upstream }
+            }
+            st.group = None
+            st.column = None
+            rt.caret_since = rt.now
+            rt.fields[f.path.copy()] = st
+            return
+        }
+    }
+    // Held past the edge of the scroll view, it scrolls (`tick_selection`).
+    rt.pointer_x = px
+    rt.pointer_y = py
+    const was = rt.text_selection.copy()
+    select_move(mut rt, px, py)
+    if selected_text(rt) == None {
+        rt.text_selection = was
+    }
+}
+
+/// The finger let go: what is selected stays, and the edit menu shows.
+fn grip_up(mut rt: Runtime) {
+    rt.grip.mode = Nothing
+    rt.text_selection.dragging = false
+    ask_menu(mut rt)
+}
+
+/// A finger held still in a field or in selectable text: in a field it takes the caret along, as
+/// on an iPhone; in selectable text it selects the word, and its end goes with the finger. Whether
+/// there was text.
+fn grip_held(mut rt: Runtime, x: f64, y: f64): bool {
+    if const n = find(rt.tree, focusable_at(rt.tree, rt.hit(x, y))) {
+        if (n.kind == TextField || n.kind == TextArea) && !n.style.disabled {
+            rt.text_selection = TextSelection {}
+            rt.pointer_down(x, y)
+            rt.dragging = ""
+            rt.pressed = ""
+            rt.grip.mode = Caret
+            rt.grip.dx = 0
+            rt.grip.dy = 0
+            rt.grip.x = x
+            rt.grip.y = y
+            return true
+        }
+        if n.kind == Editor {
+            return false
+        }
+    }
+    if selectable_at(rt, x, y) == None && selectable_near(rt, x, y) == None {
+        return false
+    }
+    rt.set_focus("")
+    if !select_down(mut rt, x, y, false, 2) || selected_text(rt) == None {
+        return false
+    }
+    hold_edge(mut rt, false)
+    rt.grip.dx = 0
+    rt.grip.dy = 0
+    rt.grip.x = x
+    rt.grip.y = y
+    return true
+}
+
+/// Whether a point is on what is selected: a tap there asks for the edit menu and keeps it.
+fn on_selection(mut rt: Runtime, x: f64, y: f64): bool {
+    if const f = grip_field(rt) {
+        const st = rt.field_state(f)
+        if !st.sel.is_empty() {
+            if rt.hit(x, y) != f.path {
+                return false
+            }
+            const v = rt.field_view(f)
+            return v.layout.selection_rects(shown_offset(f, st, st.sel.start()), shown_offset(f, st, st.sel.end())).iter().any((r) => Rect { x: v.x + r.x, y: v.y + r.y, width: r.width, height: r.height }.contains(x, y))
+        }
+    }
+    if rt.text_selection.path.len == 0 || selected_text(rt) == None {
+        return false
+    }
+    const path = selectable_at(rt, x, y) ?? return false
+    for part in selected_parts(rt) {
+        if part.path == path {
+            const n = find(rt.tree, path) ?? return false
+            const (l, ox, oy) = selectable_layout(mut rt, n)
+            const end = if part.end < 0 { selectable_text(rt, n).len } else { part.end }
+            return l.selection_rects(part.start, end).iter().any((r) => Rect { x: ox + r.x, y: oy + r.y, width: r.width, height: r.height }.contains(x, y))
+        }
+    }
+    return false
+}
+
+/// The caret's place, when the focus is in a field with nothing selected.
+fn caret_place(rt: Runtime): (String, i64)? {
+    const f = grip_field(rt) ?? return None
+    const st = rt.field_state(f)
+    return if st.sel.is_empty() { Some((f.path.copy(), st.sel.focus)) } else { None }
+}
+
+/// Has the edit menu show, when there is something it could do.
+fn ask_menu(mut rt: Runtime) {
+    if edit_actions(rt).len == 0 {
+        return
+    }
+    rt.grip.menu = true
+    rt.grip.asked += 1
+}
+
+/// What the edit menu has for the text a finger is in now, in its order. Whether there is
+/// anything to paste is the platform's to know.
+fn edit_actions(rt: Runtime): List<EditAction> {
+    var out: List<EditAction> = []
+    if rt.text_selection.path.len > 0 && selected_text(rt) != None {
+        return [Copy, SelectAll]
+    }
+    const f = grip_field(rt) ?? return out
+    const st = rt.field_state(f)
+    const editable = f.change >= 0
+    const secret = f.style.field == Password
+    if !st.sel.is_empty() && !secret {
+        if editable {
+            out.push(Cut)
+        }
+        out.push(Copy)
+    }
+    if editable {
+        out.push(Paste)
+    }
+    if f.text.len > 0 && st.sel.is_empty() && !secret {
+        out.push(Select)
+    }
+    if f.text.len > 0 && st.sel.end() - st.sel.start() < f.text.len {
+        out.push(SelectAll)
+    }
+    return out
+}
+
+/// Does one of them, as its key would.
+fn edit(mut rt: Runtime, what: EditAction) {
+    rt.grip.menu = false
+    const still = rt.text_selection.path.len > 0 && selected_text(rt) != None
+    match what {
+        Cut => rt.key("cmd-x")
+        Copy => if still { _ = copy_selection(mut rt, "cmd-c") } else { rt.key("cmd-c") }
+        Paste => rt.key("cmd-v")
+        Select => {
+            if const f = grip_field(rt) {
+                var st = rt.field_state(f)
+                st.sel = text.word_selection(f.text, st.sel.focus)
+                st.group = None
+                rt.fields[f.path.copy()] = st
+            }
+            ask_menu(mut rt)
+        }
+        SelectAll => {
+            if still { _ = copy_selection(mut rt, "cmd-a") } else { rt.key("cmd-a") }
+            ask_menu(mut rt)
+        }
+    }
+}
+
+/// Where the edit menu belongs: around what is selected, as far as it is in sight, or the caret.
+fn edit_rect(mut rt: Runtime): Rect {
+    const all = handles_now(mut rt)
+    if all.len == 0 {
+        const c = caret_rect(mut rt)
+        return if c.height > 0 { c } else { Rect { x: rt.grip.x, y: rt.grip.y, width: 1, height: 1 } }
+    }
+    const a = all[0].at
+    const b = all[all.len - 1].at
+    const top = math.min(a.y, b.y) - HANDLE_KNOB
+    const bottom = math.max(a.y + a.height, b.y + b.height) + HANDLE_KNOB
+    if a.y == b.y {
+        return Rect { x: a.x, y: top, width: math.max(b.x - a.x, 1.0), height: bottom - top }
+    }
+    // Over several lines, the whole width between them.
+    const n = find(rt.tree, all[0].path) ?? return Rect { x: a.x, y: top, width: 1, height: bottom - top }
+    return Rect { x: n.frame.x, y: top, width: n.frame.width, height: bottom - top }
+}
+
+/// Where the loupe is over, while a finger holds the caret or an end: the finger's place, and
+/// the line of the caret or the end it moves.
+fn loupe_at(mut rt: Runtime): (f64, f64, Rect)? {
+    if rt.grip.mode == Nothing {
+        return None
+    }
+    var at = caret_rect(mut rt)
+    if rt.grip.mode == Edge {
+        // The end nearest what the finger moves.
+        var best = 1.0e12
+        for h in handles_now(mut rt) {
+            const d = distance(h.at.x - rt.grip.x, h.at.y + h.at.height / 2 - rt.grip.y)
+            if d < best {
+                best = d
+                at = h.at
+            }
+        }
+    }
+    return Some((rt.grip.x, rt.grip.y, at))
+}
+
+/// Whether a tap at `path` leaves the keyboard where it is: on a phone a button pressed while
+/// something is typed does what it does, and the text goes on.
+fn types_on(rt: Runtime, path: str): bool {
+    if rt.touch.touches.len == 0 {
+        return false
+    }
+    const f = find(rt.tree, rt.focus) ?? return false
+    if f.kind != TextField && f.kind != TextArea && f.kind != Editor && f.kind != Terminal {
+        return false
+    }
+    const n = find(rt.tree, focusable_at(rt.tree, path)) ?? return false
+    return n.kind != TextField && n.kind != TextArea && n.kind != Editor && n.kind != Terminal
+}

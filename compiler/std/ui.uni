@@ -4682,6 +4682,8 @@ struct Runtime {
     text_selection: TextSelection = TextSelection {}
     /// The fingers on the screen and the gestures in progress.
     touch: TouchState = TouchState {}
+    /// What a finger holds of a text: an end of the selection or the caret; and the edit menu.
+    grip: Grip = Grip {}
     /// The swipe under the fingers, and the views drawn away from their places by one, or on
     /// their way back (`.on_swipe`).
     swipe: SwipeState = SwipeState {}
@@ -6272,7 +6274,8 @@ struct Runtime {
             self.pressed = ""
             return
         }
-        if bar_down(mut self, x, y) {
+        // A finger goes past a scroll bar, which is thinner than it, to what it meant.
+        if self.touch.touches.len == 0 && bar_down(mut self, x, y) {
             self.pressed = ""
             return
         }
@@ -6298,7 +6301,7 @@ struct Runtime {
             }
         }
         const target = self.hover.copy()
-        if target.len == 0 || !in_menus(self, target) {
+        if (target.len == 0 || !in_menus(self, target)) && !types_on(self, target) {
             self.set_focus(focusable_at(self.tree, target))
         }
         self.scroll_target = scroll_at(self.tree, x, y) ?? ""
@@ -6625,6 +6628,27 @@ struct Runtime {
         return char_under(v.layout, x - v.x, y - v.y)
     }
 
+    /// The offset in the input document nearest a point of the window, between two characters: where a
+    /// caret put there goes. A point outside the field counts as the nearest in it.
+    fn input_nearest(mut self, x: f64, y: f64): i64 {
+        const doc = self.input_document() ?? return 0
+        const f = find(self.tree, self.focus) ?? return 0
+        const r = f.frame
+        const px = math.min(math.max(x, r.x), r.x + math.max(r.width - 1, 0.0))
+        const py = math.min(math.max(y, r.y), r.y + math.max(r.height - 1, 0.0))
+        const at = self.input_offset_at(px, py) ?? return doc.sel_end
+        if at >= doc.text.len {
+            return at
+        }
+        if const got = self.input_rect(at, doc.text.ceil_char_boundary(at + 1)) {
+            // Past the middle of the character it is on, after it.
+            if got.1 > at && px > got.0.x + got.0.width / 2 {
+                return got.1
+            }
+        }
+        return at
+    }
+
     /// Selects a range of the input document, which an input method then replaces with what it
     /// types or composes there (reconversion). Not while it composes: then it replaces the
     /// composition.
@@ -6910,6 +6934,7 @@ struct Runtime {
             }
         }
         note_selection(mut self)
+        self.grip.handles = handles_now(mut self)
         // The tree is set aside while painting, which uses the typesetter and the atlases.
         const tree = swap_out(mut self.tree, Node {})
         paint_node(mut self, tree, mut scene)
@@ -7854,6 +7879,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                 } else {
                     emit_text(t, n, rt.texts.painted[id], x, y, None, seen, t.foreground, mut scene)
                 }
+                paint_handles(rt, n, t, mut scene)
             } else {
                 // A text no longer laid out, as a view leaving under a transition is: set
                 // again for this frame.
@@ -7968,6 +7994,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                 paint_icon(mut rt, symbol, at, t.muted, 2, mut scene)
             }
             paint_field(mut rt, n, focused, mut scene)
+            paint_handles(rt, n, t, mut scene)
         }
         Editor => {
             const edge = if focused { t.accent } else { border ?? t.input_border }
@@ -8231,7 +8258,8 @@ fn paint_field(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
             c.y = 0
         }
         const x = math.max(inner.x, math.min(snap(v.x + c.x), inner.x + inner.width - 1))
-        var caret = Rect { x: x, y: v.y + c.y, width: 1, height: c.height }
+        // Under a finger it is as wide as the system's.
+        var caret = Rect { x: x, y: v.y + c.y, width: if rt.fingers { HANDLE_WIDTH } else { 1.0 }, height: c.height }
         if v.placeholder && !v.layout.lines[0].rtl {
             // Before the placeholder, a point clear of its first letter, which it was drawn on.
             caret.x = inner.x - 1
@@ -9094,6 +9122,23 @@ pub struct Tester<C> {
     /// What is selected in a selectable text (`.selectable()`); empty when nothing is.
     pub fn selected_text(self): String {
         return selected_text(self.rt) ?? ""
+    }
+
+    /// The handles at the ends of what a finger selected, as far as they are in sight: the line
+    /// of each, where a finger takes hold of it.
+    pub fn handles(mut self): List<Rect> {
+        return handles_now(mut self.rt).iter().map((h) => h.at).to_list()
+    }
+
+    /// What the edit menu that a finger asked for in a text has; empty while none shows.
+    pub fn edit_menu(self): List<EditAction> {
+        return if self.rt.grip.menu { edit_actions(self.rt) } else { [] }
+    }
+
+    /// Chooses something in the edit menu.
+    pub fn choose_edit(mut self, what: EditAction) {
+        edit(mut self.rt, what)
+        self.frame()
     }
 
     /// Gives the window another clipboard, such as one shared with another window.

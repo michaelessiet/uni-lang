@@ -1,0 +1,28 @@
+typing: 0 handles, menu []
+double tap: 4..7 "two", 2 handles, menu [Cut, Copy, Paste, SelectAll]
+held: menu []
+the end moved: 4..13 "two three", menu [Cut, Copy, Paste, SelectAll]
+the start moved: 0..13 "one two three"
+onto the other: selects something true
+cut: "", clipboard "one two three", 0 handles, menu []
+ok      a word, and its two ends
+an empty field, tapped: menu []
+tapped again: menu [Paste]
+"pasted here", menu []
+goes with the finger: true, nothing selected true, menu [Paste, Select, SelectAll]
+select: 0..6 "pasted", menu [Cut, Copy, Paste, SelectAll]
+all: 0..11 "pasted here", menu [Cut, Copy, Paste]
+tap on it: 0..11 "pasted here", menu []
+and again: menu [Cut, Copy, Paste]
+ok      the caret, held and moved
+held: "first", 2 handles, menu []
+let go: menu [Copy, SelectAll]
+on into the next: ["first words to read", "And some"]
+from its beginning: ["The first words to read", "And some"]
+copied 32 bytes, still selected true
+a tap elsewhere: "", 0 handles
+ok      text that is only read
+sent 1, "ab"
+focused ""
+ok      a button leaves the keyboard in the field
+4 passed, 0 failed

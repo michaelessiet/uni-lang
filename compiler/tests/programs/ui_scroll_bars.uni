@@ -100,3 +100,12 @@ test "a popover's scroll view, and an anchor" {
     const tip = app.frame_of(key: 6)
     print("beside Here: {tip.x > here.x + here.width}, level with it: {tip.y >= here.y - 1 && tip.y <= here.y + here.height}")
 }
+
+test "a finger on a bar scrolls nothing" {
+    var app = ui.testing.start(Page {})
+    const f = app.frame_of(key: 1)
+    app.tap_at(f.x + f.width - 4, f.y + f.height - 20)
+    print("tapped: {app.scroll_offset(key: 1)}")
+    app.click_at(f.x + f.width - 4, f.y + f.height - 20)
+    print("clicked: {app.scroll_offset(key: 1) > 0}")
+}

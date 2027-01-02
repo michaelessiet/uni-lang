@@ -1389,6 +1389,8 @@ fn ui_host_for_each_system() {
     let android = c_for("aarch64-linux-android");
     assert!(android.contains("uni_android_ui_wait") && !android.contains("UIApplicationMain"));
     assert!(!c_for("x86_64-linux-gnu").contains("uni_android_ui_wait"));
+    // The keyboard corrects, predicts and composes through the view's `UITextInput`.
+    assert!(ios.contains("\"UITextInput\"") && ios.contains("\"setMarkedText:selectedRange:\"") && ios.contains("\"replaceRange:withText:\""));
 }
 
 /// A project's `assets` folder: read by path under `uni run`, from the folder so that a change
