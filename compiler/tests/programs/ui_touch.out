@@ -32,4 +32,8 @@ keyboard gone: photo ends at 566.0
 ok      the safe area and the keyboard
 background from 0.0 to 600.0, caption at 10.0, 47.0
 ok      a window that reaches its edges, and a view that pads itself
-7 passed, 0 failed
+across: row at 200.0, page still 0.0
+back: row at 0.0
+up: row at 0.0, page moved true
+ok      a finger across a row that scrolls across moves it
+8 passed, 0 failed

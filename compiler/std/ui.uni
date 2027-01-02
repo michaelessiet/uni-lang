@@ -9607,6 +9607,12 @@ pub struct Tester<C> {
         return self.rt.scroll.get(n.path) ?? 0.0
     }
 
+    /// How far a row that scrolls across (`scroll: true`) is scrolled.
+    pub fn scroll_x_offset(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): f64 {
+        const n = self.find_one(role, label, text, key, "scroll_x_offset")
+        return self.rt.scroll_x.get(n.path) ?? 0.0
+    }
+
     pub fn scroll_extent(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): f64 {
         const n = self.find_one(role, label, text, key, "scroll_extent")
         return self.rt.scroll_max.get(n.path) ?? 0.0
