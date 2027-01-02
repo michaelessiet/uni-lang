@@ -15,6 +15,8 @@ A pull request that a program could notice adds a line under "Unreleased".
   and can take the wheel and a trackpad's two fingers itself (`.on_wheel`), told where it is and
   whether Command is held: a board or a map that is moved and zoomed, made of ordinary views. A
   `ui.Pinch` says where its view is.
+- `ui`: on macOS the first `Window(dock_badge:)` asks the user whether the program may post
+  notifications, as the first `Notification` does. macOS shows no badge on the Dock without it.
 - A `ui` `Text` of code takes the theme's colours for its pieces with `.highlighted(pieces)`, as an
   editor's text does from a highlighter, for far less than a `Span` for each piece.
 - A `ui` `Text` on one line can be cut short before its last characters, `keeps_end: n`, as a path
