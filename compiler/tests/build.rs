@@ -1789,6 +1789,7 @@ fn android_talkback_on_a_device() {
             "Button \"Delete\" presses",
         ],
     );
+    assert!(!tree.contains("\"Notes\""), "a title that nobody sees is read:\n{}", tree);
 
     // Worked by what is asked of an element, not by touch.
     let tree = read(&["press=Sound", "more=Loudness", "at=Row 20", "press=Row 20", "tree", "heard=TYPE_VIEW_ACCESSIBILITY_FOCUSED"]);

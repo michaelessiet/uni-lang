@@ -216,6 +216,8 @@ pub fn manifest(app: &App, with_icon: bool, platform: u32) -> String {
     }
     s.push_str(" android:hasCode=\"false\" android:extractNativeLibs=\"false\">\n");
     s.push_str("        <activity android:name=\"android.app.NativeActivity\" android:exported=\"true\" android:label=\"@string/app_name\"\n");
+    // The window is the program's whole: a title bar of Android's would lie unseen behind it, and be read aloud.
+    s.push_str("            android:theme=\"@android:style/Theme.DeviceDefault.Light.NoActionBar\"\n");
     let changes: Vec<&str> = CONFIG_CHANGES.iter().filter(|(_, since)| *since <= platform).map(|(name, _)| *name).collect();
     s.push_str(&format!("            android:configChanges=\"{}\">\n", changes.join("|")));
     s.push_str("            <meta-data android:name=\"android.app.lib_name\" android:value=\"main\"/>\n");
