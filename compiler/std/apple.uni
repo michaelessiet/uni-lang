@@ -1996,6 +1996,7 @@ pub extern objc class UIView: UIResponder {
     fn setOpaque(self, flag: bool)
     fn setAutoresizingMask(self, mask: u64)
     fn convertRect_toView(self, rect: CGRect, view: UIView?): CGRect
+    fn addInteraction(self, interaction: NSObject)
 }
 
 @framework("UIKit")
@@ -2011,6 +2012,8 @@ pub extern objc class UIPasteboard: NSObject {
     fn generalPasteboard(): UIPasteboard
     fn string(self): NSString?
     fn setString(self, text: NSString?)
+    /// Whether there is text on it: known without reading it, which the system asks the person about.
+    fn hasStrings(self): bool
     fn URLs(self): NSArray?
     fn dataForPasteboardType(self, kind: NSString): NSData?
     /// Puts these items on the pasteboard, in place of what it held: each a dictionary of the
@@ -2041,6 +2044,22 @@ pub extern objc class UITextRange: NSObject {
 pub extern objc class UITextInputStringTokenizer: NSObject {
     fn alloc(): UITextInputStringTokenizer
     fn initWithTextInput(own self, input: UIResponder): UITextInputStringTokenizer
+}
+
+/// The edit menu over a text (Cut, Copy, Paste): it asks the view what it can do, and sends the view
+/// what was chosen.
+@framework("UIKit")
+pub extern objc class UIEditMenuInteraction: NSObject {
+    fn alloc(): UIEditMenuInteraction
+    fn initWithDelegate(own self, delegate: NSObject): UIEditMenuInteraction
+    fn presentEditMenuWithConfiguration(self, configuration: UIEditMenuConfiguration)
+    fn dismissMenu(self)
+}
+
+@framework("UIKit")
+pub extern objc class UIEditMenuConfiguration: NSObject {
+    fn configurationWithIdentifier_sourcePoint(identifier: NSObject?, point: CGPoint): UIEditMenuConfiguration
+    fn identifier(self): NSObject
 }
 
 /// `UIUserInterfaceStyleDark`: a trait collection in dark mode.
