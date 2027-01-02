@@ -1796,7 +1796,7 @@ fn android_talkback_on_a_device() {
     has(&tree, &["Switch \"Sound\" on", "SeekBar \"Loudness, 6\""]);
     assert!(tree.lines().any(|l| l.starts_with("| TextView \"Row 20\" presses here")), "TalkBack is not at the row it went to:\n{}", tree);
     assert!(tree.lines().any(|l| l.starts_with("heard TYPE_VIEW_ACCESSIBILITY_FOCUSED")), "{}", tree);
-    for line in ["sound true", "loud 6", "row 20"] {
+    for line in ["sound true", "loud 6.0", "row 20"] {
         assert!(log().lines().any(|l| l.trim() == line), "the app did not say `{}`:\n{}", line, log());
     }
 
