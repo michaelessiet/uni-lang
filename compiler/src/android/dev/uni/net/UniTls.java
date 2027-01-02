@@ -86,11 +86,27 @@ final class UniTls extends Thread {
             if (!shaken) why = "the connection was closed during the handshake";
         } catch (Exception e) {
             why = reason(e);
+            goodbye();
         } finally {
             if (!shaken) settled(session, 2, why);
             close(server);
             close(program);
             ended(session);
+        }
+    }
+
+    /** Tells the server that the session ends here, as far as it goes: why, in TLS's own alert,
+     * after what of the handshake it was still to be sent. */
+    void goodbye() {
+        try {
+            if (out == null) return;
+            engine.closeOutbound();
+            for (int i = 0; i < 4 && !engine.isOutboundDone(); i++) {
+                if (!wrap()) break;
+            }
+            drain(out, server.getFileDescriptor());
+        } catch (Exception e) {
+            /* The server finds the connection closed. */
         }
     }
 
@@ -183,7 +199,8 @@ final class UniTls extends Thread {
             if (t instanceof CertificateNotYetValidException) return "certificate is not yet valid";
             if (t instanceof CertificateException || t instanceof java.security.cert.CertPathValidatorException) {
                 String m = t.getMessage();
-                if (m != null && m.contains("not verified")) return address(host) ? "IP address mismatch" : "hostname mismatch";
+                /* Conscrypt's own check of the host: in words of its own that changed over time. */
+                if (m != null && (m.contains("not verified") || m.contains("subjectAltNames"))) return address(host) ? "IP address mismatch" : "hostname mismatch";
                 said = "the certificate is not trusted: " + (m != null ? m : "no reason given");
             }
         }
@@ -275,7 +292,12 @@ final class UniTls extends Thread {
                     SSLEngineResult r = engine.unwrap(in, plain);
                     in.compact();
                     switch (r.getStatus()) {
-                        case CLOSED: heard = true; moved = true; break;
+                        case CLOSED:
+                            /* Once our own goodbye has been said, Conscrypt answers this of any
+                             * record that held none of the server's text. */
+                            if (engine.isInboundDone() || !in.hasRemaining()) heard = true;
+                            moved |= heard || r.bytesConsumed() > 0 || r.bytesProduced() > 0;
+                            break;
                         case BUFFER_OVERFLOW:
                             if (plain.position() == 0) {
                                 plain = bigger(plain);
@@ -300,7 +322,7 @@ final class UniTls extends Thread {
                 if (!gone) shutdown(app);
             }
             boolean sent = closedOut && out.position() == 0;
-            if ((sent && heard) || (gone && (sent || !shaken))) return;
+            if ((sent && passedOn) || (gone && (sent || !shaken))) return;
             onNet.events = (short) ((!heard && in.hasRemaining() ? OsConstants.POLLIN : 0) | (out.position() > 0 ? OsConstants.POLLOUT : 0));
             onApp.events = (short) ((shaken && !said && typed.hasRemaining() ? OsConstants.POLLIN : 0) | (plain.position() > 0 && !gone ? OsConstants.POLLOUT : 0));
             onNet.revents = onApp.revents = 0;

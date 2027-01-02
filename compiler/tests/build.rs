@@ -1042,7 +1042,8 @@ const TLS_ECHO: &str = "import io
 import net
 
 // Sends back what each connection sends, until it has finished.
-async fn answer(own c: net.Conn) {
+async fn answer(own l: net.Listener, own plain: net.Conn) {
+    const c = (await l.handshake(plain)).ok() ?? return
     while true {
         const got = (await c.read()).ok() ?? return
         if got.len == 0 || (await c.write_bytes(got)).err() != None {
@@ -1057,8 +1058,8 @@ async fn main(): Result<void> {
     print(\"port {l.port}\")
     io.flush()
     while true {
-        if const c = (await l.accept()).ok() {
-            answer(c).detach()
+        if const c = (await l.accept_plain()).ok() {
+            answer(l.copy(), c).detach()
         }
     }
 }
