@@ -13,6 +13,8 @@ A pull request that a program could notice adds a line under "Unreleased".
 
 - A `ui` `Text` of code takes the theme's colours for its pieces with `.highlighted(pieces)`, as an
   editor's text does from a highlighter, for far less than a `Span` for each piece.
+- A `ui` view keeps the focus out of itself with `.focus_disabled(on)`, as a page behind a drawer should:
+  the keyboard of a phone goes.
 
 ## 0.2.0
 
