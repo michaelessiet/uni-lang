@@ -811,13 +811,19 @@ in a window says so in the app's log.
 - **Back** presses Escape where that does something (an open menu, popover or dialog, or a binding
   of `"escape"` around the focus), and otherwise leaves the app.
 - **Keys** of a keyboard connected to the phone are the chords of `on_key`, with Ctrl as `cmd`,
-  except in a `Terminal`, where Ctrl is itself. The on-screen keyboard comes up while a text field
-  has the focus, and types as such a keyboard does, a key at a time.
+  except in a `Terminal`, where Ctrl is itself. 
+- **The on-screen keyboard** comes up while a text field has the focus, with what its `kind` asks
+  for (an email address, a number, a search, a password), its suggestions, corrections, swiping and
+  composition; what it is still composing counts as typed. Back puts it away, and a tap in the field
+  brings it back. A password, a code editor and a terminal take what is typed as it comes.
 - **Dark mode** and the display's density are followed as they change.
 
-Not there yet: the keyboard's suggestions, swiping and composition, the clipboard, the system's
-fonts (text is set in the bundled ones), TalkBack and the size of text set in the system's
-settings.
+- **The clipboard** holds text. Pictures, files and rich text a program copies are not shared yet.
+- **Fonts.** Text is set in the system's: Roboto, then the faces Android finds for the characters it
+  lacks, emoji among them.
+
+Not there yet: TalkBack, handles to select text with, the size of text set in the system's
+settings, notifications and opening files.
 
 ## On macOS
 

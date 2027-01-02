@@ -1,0 +1,79 @@
+// ---- The system's fonts, on Android: found with the NDK's `AFontMatcher` (Android 10), which
+// picks as Android's own text does, and read with `font.map`. Other systems take
+// system_fonts.uni, which finds none yet.
+//
+// A window sets text in the system's sans-serif, Roboto. Faces for the characters, weights and
+// slants it lacks (Noto's for the world's scripts, Noto Color Emoji) are asked for as text
+// needs them (`text.Typesetter.find`): Android only names the file, HarfBuzz shapes and
+// FreeType draws, as with the bundled fonts.
+
+extern fn uni_android_ui_font(c: u32, weight: i32, italic: i32, mono: i32, path: *u8, cap: i64, index: *i32, tags: *u32, values: *f64): i32
+
+/// The most design axes a system face is set with.
+const MOST_AXES = 8
+
+/// A typesetter with the system's fonts, the way a window on Android sets text: Roboto, then
+/// the faces Android finds as text needs them. Fonts added to its `fonts` come after it and
+/// before those found. `None` in a program that is not an app, which has only the bundled ones.
+pub fn system_typesetter(): text.Typesetter? {
+    var set = text.Fonts {}
+    _ = set.add(system_face(0, 400, false)?)
+    return text.Typesetter { fonts: set, find: Some(system_face), families: Some(system_family) }
+}
+
+/// The faces of a family text asks for by name: for `monospace`, the system's, regular and
+/// bold, or those that come with the module when it cannot be read.
+fn system_family(name: str): List<font.Font> {
+    var out: List<font.Font> = []
+    if name != MONOSPACE {
+        return out
+    }
+    for weight in [400, 700] {
+        if const f = android_face(0, weight, false, true) {
+            out.push(f)
+        }
+    }
+    if out.len == 0 {
+        return mono_fonts()
+    }
+    return out
+}
+
+/// The system's face for character `c` (0 for the sans-serif itself) near a weight and slant;
+/// `None` when there is none that can be drawn.
+fn system_face(c: u32, weight: i64, italic: bool): font.Font? {
+    return android_face(c, weight, italic, false)
+}
+
+fn android_face(c: u32, weight: i64, italic: bool, mono: bool): font.Font? {
+    var buf = List<u8>.filled(0, 4096)
+    var index: i32 = 0
+    var tags = List<u32>.filled(0, MOST_AXES)
+    var values = List<f64>.filled(0, MOST_AXES)
+    var axes: i32 = 0
+    unsafe {
+        axes = uni_android_ui_font(if c == 0 { 'a' as u32 } else { c }, weight as i32, if italic { 1 } else { 0 }, if mono { 1 } else { 0 }, &buf[0], buf.len, &index, &tags[0], &values[0])
+    }
+    if axes < 0 {
+        return None
+    }
+    var n = 0
+    while n < buf.len && buf[n] != 0 {
+        n += 1
+    }
+    var variations: List<font.Variation> = []
+    for i in 0..axes as i64 {
+        const t = tags[i]
+        variations.push(font.Variation { tag: String.from_utf8_lossy([((t >> 24) & 255) as u8, ((t >> 16) & 255) as u8, ((t >> 8) & 255) as u8, (t & 255) as u8]), value: values[i] })
+    }
+    const f = font.map(String.from_utf8_lossy(buf[0..n]), index: index as i64, variations: variations).ok()?
+    if c != 0 {
+        // Android gives a face for every character: the one that says it has none is no face.
+        const g = f.glyph_for(c as char) ?? return None
+        const b = f.render(g, 16, color: f.has_color).ok() ?? return None
+        if b.width == 0 || b.height == 0 {
+            return None
+        }
+    }
+    return f
+}

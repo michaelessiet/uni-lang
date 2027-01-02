@@ -41,6 +41,8 @@ enum { ST_WIDTH, ST_HEIGHT, ST_DENSITY, ST_DARK, ST_TOP, ST_LEFT, ST_BOTTOM, ST_
 #include <android/asset_manager.h>
 #include <android/choreographer.h>
 #include <android/configuration.h>
+#include <android/font.h>
+#include <android/font_matcher.h>
 #include <android/input.h>
 #include <android/keycodes.h>
 #include <android/log.h>
@@ -708,6 +710,39 @@ const void *uni_android_ui_paste(int64_t *len) {
     return last;
 }
 
+/* The system's font for character `c` near a weight and slant, of its sans-serif or its
+ * monospace: its file's path into `path` (of `cap` bytes), its number in a file of several into
+ * `index`, and its design axes into `tags` and `values` (at most 8). How many axes, or -1 when
+ * there is no such font. */
+int32_t uni_android_ui_font(uint32_t c, int32_t weight, int32_t italic, int32_t mono, char *path, int64_t cap, int32_t *index, uint32_t *tags, double *values) {
+    uint16_t text[2] = {(uint16_t)c, 0};
+    uint32_t len = 1, run = 0;
+    if (c >= 0x10000) {
+        text[0] = (uint16_t)(0xD800 + ((c - 0x10000) >> 10));
+        text[1] = (uint16_t)(0xDC00 + ((c - 0x10000) & 0x3FF));
+        len = 2;
+    }
+    AFontMatcher *m = AFontMatcher_create();
+    AFontMatcher_setStyle(m, (uint16_t)weight, italic != 0);
+    AFont *font = AFontMatcher_match(m, mono ? "monospace" : "sans-serif", text, len, &run);
+    AFontMatcher_destroy(m);
+    if (!font) return -1;
+    const char *file = AFont_getFontFilePath(font);
+    int32_t axes = -1;
+    if (file && (int64_t)strlen(file) < cap) {
+        strcpy(path, file);
+        *index = (int32_t)AFont_getCollectionIndex(font);
+        axes = (int32_t)AFont_getAxisCount(font);
+        if (axes > 8) axes = 8;
+        for (int32_t i = 0; i < axes; i++) {
+            tags[i] = AFont_getAxisTag(font, (uint32_t)i);
+            values[i] = AFont_getAxisValue(font, (uint32_t)i);
+        }
+    }
+    AFont_close(font);
+    return axes;
+}
+
 /* Leaves the app, as Back does when nothing in it takes it. */
 void uni_android_ui_finish(void) {
     pthread_mutex_lock(&ui_lock);
@@ -752,6 +787,11 @@ void uni_android_ui_copy(const uint8_t *text, int64_t len) { (void)text, (void)l
 const void *uni_android_ui_paste(int64_t *len) {
     *len = 0;
     return 0;
+}
+
+int32_t uni_android_ui_font(uint32_t c, int32_t weight, int32_t italic, int32_t mono, char *path, int64_t cap, int32_t *index, uint32_t *tags, double *values) {
+    (void)c, (void)weight, (void)italic, (void)mono, (void)path, (void)cap, (void)index, (void)tags, (void)values;
+    return -1;
 }
 
 void uni_android_ui_finish(void) {}

@@ -1542,7 +1542,7 @@ static void swapchain_free(G *g, S *s, int keep_swapchain) {
 }
 
 /* Makes the swapchain, again, for frames of `w` by `h` pixels: of the window's size where the
- * window system says it (X11), else the frame's (Wayland). */
+ * window system says it (X11), else the frame's (Wayland, Android). */
 static int swapchain_make(G *g, S *s, int32_t w, int32_t h) {
     idle(g);
     VkSurfaceCapabilitiesKHR caps;
@@ -1552,6 +1552,11 @@ static int swapchain_make(G *g, S *s, int32_t w, int32_t h) {
         return -1;
     }
     VkExtent2D extent = caps.currentExtent;
+#if defined(__ANDROID__)
+    /* Just after the phone was turned the surface still says the size it had; the window's own,
+     * which the frame was made for, is the one that is shown. */
+    extent.width = UINT32_MAX;
+#endif
     if (extent.width == UINT32_MAX) {
         extent.width = (uint32_t)w;
         extent.height = (uint32_t)h;
@@ -1723,19 +1728,14 @@ static void image_barrier(G *g, VkImage image, VkImageLayout from, VkImageLayout
     g->vkCmdPipelineBarrier(g->cur->cmd, src_stage, dst_stage, 0, 0, NULL, 0, NULL, 1, &b);
 }
 
-/* Whether a surface that presents, but not as it best could, needs its swapchain made again. On
- * Android it does when the window's size is another: a phone on its side says so of every frame
- * that the system turns (`swapchain_make`), and a new swapchain would be told the same. */
-static int out_of_shape(G *g, S *s) {
+/* Whether a surface that presents, but not as it best could, needs its swapchain made again. Not
+ * on Android, whose driver says so of every frame that the system turns, on a phone on its side
+ * (`swapchain_make`): a new swapchain would be told the same. */
 #if defined(__ANDROID__)
-    VkSurfaceCapabilitiesKHR caps;
-    if (g->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g->physical, s->surface, &caps) != VK_SUCCESS) return 1;
-    return caps.currentExtent.width != s->extent.width || caps.currentExtent.height != s->extent.height;
+#define STALE_SUBOPTIMAL 0
 #else
-    (void)g, (void)s;
-    return 1;
+#define STALE_SUBOPTIMAL 1
 #endif
-}
 
 /* The thread that presents: each frame given, as soon as it is given. */
 static void *present_main(void *arg) {
@@ -1758,7 +1758,7 @@ static void *present_main(void *arg) {
         pthread_mutex_lock(&g->queue_lock);
         VkResult r = g->vkQueuePresentKHR(g->queue, &info);
         pthread_mutex_unlock(&g->queue_lock);
-        int stale = r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && out_of_shape(g, s));
+        int stale = r == VK_ERROR_OUT_OF_DATE_KHR || (r == VK_SUBOPTIMAL_KHR && STALE_SUBOPTIMAL);
         pthread_mutex_lock(&g->present_lock);
         if (stale) s->stale = 1;
         else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) s->failed = r;
@@ -1804,7 +1804,7 @@ static int acquire(G *g, S *s, int32_t width, int32_t height, uint32_t *image) {
         pthread_mutex_lock(&g->queue_lock);
         VkResult r = g->vkAcquireNextImageKHR(g->device, s->swapchain, UINT64_MAX, g->cur->acquired, VK_NULL_HANDLE, image);
         pthread_mutex_unlock(&g->queue_lock);
-        if (r == VK_SUBOPTIMAL_KHR) s->stale |= out_of_shape(g, s);
+        if (r == VK_SUBOPTIMAL_KHR) s->stale |= STALE_SUBOPTIMAL;
         else if (r == VK_ERROR_OUT_OF_DATE_KHR) {
             s->stale = 1;
             continue;

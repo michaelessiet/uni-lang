@@ -14,8 +14,8 @@ A pull request that a program could notice adds a line under "Unreleased".
 - A `ui` `Text` of code takes the theme's colours for its pieces with `.highlighted(pieces)`, as an
   editor's text does from a highlighter, for far less than a `Span` for each piece.
 - `ui.run` opens a window on Android, in an app made with `uni build --app --target android`: drawn
-  with Vulkan at the display's refresh, with touch, the screen's edges, turning the phone, Back and
-  keys ([On Android](docs/std/ui.md#on-android)).
+  with Vulkan at the display's refresh, with touch, the screen's edges, turning the phone, Back, Android's
+  keyboards, the clipboard and the system's fonts ([On Android](docs/std/ui.md#on-android)).
 - `gpu.Device.window_surface` presents frames in a window of X11, Wayland or Android through
   Vulkan's swapchain, with two frames in flight.
 
