@@ -14,36 +14,39 @@ pub struct Picture {
     key: u64 = 0
     pixels: shared image.Image? = None
     asset: String = ""
-    /// An `IOSurfaceRef`'s memory the picture shows, with no pixels of its own
+    /// A surface of the system's whose memory the picture shows, with no pixels of its own
     /// (`surface_picture`).
     surface: shared SurfaceRef? = None
 }
 
-/// A reference to an `IOSurfaceRef`, let go with the last picture that holds it.
+/// A reference to a surface of the system's, let go with the last picture that holds it.
 struct SurfaceRef {
     ptr: *void
 
     fn drop(mut self) {
         unsafe {
-            apple.cf_release(self.ptr)
+            gpu.surface_drop(self.ptr)
         }
     }
 }
 
-/// The picture of an `IOSurfaceRef`'s memory (32BGRA or 32RGBA), on Apple's systems: a
-/// simulator's display, or a `CVPixelBuffer`'s (`CVPixelBufferGetIOSurface`). A `FrameView`
-/// draws it with the GPU straight from that memory, with nothing copied, as what the surface's
-/// owner last wrote there; another view shows nothing of it. Give it a new `frame` (a count)
-/// each time the surface is written, so that the window is drawn again. The picture keeps a
-/// reference to the surface. Elsewhere, and for a null surface, it is an empty picture.
+/// The picture of a surface's memory. On Apple's systems that is an `IOSurfaceRef` (32BGRA or
+/// 32RGBA): a simulator's display, or a `CVPixelBuffer`'s (`CVPixelBufferGetIOSurface`). A
+/// `FrameView` draws it with the GPU straight from that memory, with nothing copied, as what the
+/// surface's owner last wrote there. On Android it is an `AHardwareBuffer *` of red, green, blue
+/// and alpha with 8 bits each, made so that the processor can read it
+/// (`AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN`): a `FrameView` copies each new frame of it once to
+/// the GPU as it is drawn. Another view shows nothing of it. Give it a new `frame` (a count) each
+/// time the surface is written, so that the window is drawn again. The picture keeps a reference
+/// to the surface. Elsewhere, and for a null surface, it is an empty picture.
 pub unsafe fn surface_picture(surface: *void, frame: u64 = 0): Picture {
-    const size = apple.iosurface_size(surface)
+    const size = gpu.surface_size(surface)
     if size.0 <= 0 || size.1 <= 0 {
         return Picture {}
     }
     const address = surface as i64
     const key = hash.xxh64("{address:x}/{frame}".bytes().to_list(), seed: 1)
-    return Picture { width: size.0, height: size.1, key: key, surface: shared SurfaceRef { ptr: apple.cf_retain(surface) } }
+    return Picture { width: size.0, height: size.1, key: key, surface: shared SurfaceRef { ptr: gpu.surface_keep(surface) } }
 }
 
 /// The picture of a PNG or JPEG image in the project's `assets` folder, by its path there:
@@ -239,6 +242,8 @@ struct LiveFrame {
     /// The surface to draw from, for a surface's picture, and the one the texture is over.
     surface: shared SurfaceRef? = None
     sent_surface: i64 = 0
+    /// The picture (its key) whose copy the texture holds, where a surface is copied (Android).
+    sent_mark: u64 = 0
     /// The window's paint that last showed it.
     painted: i64 = 0
 }
@@ -296,8 +301,19 @@ fn send_frames(mut rt: Runtime, device: gpu.Device, mut scene: Scene): Result<vo
             unsafe {
                 address = surf.ptr as i64
             }
-            if f.sent_surface != address || f.texture == None {
+            const copied = os.TARGET == "android"
+            if f.texture == None || (if copied { f.sent_mark != f.mark } else { f.sent_surface != address }) {
                 if const t = f.texture {
+                    if copied && f.sent_surface != 0 && t.width == f.width && t.height == f.height {
+                        unsafe {
+                            device.write_surface(t, surf.ptr)?
+                        }
+                        f.sent_surface = address
+                        f.sent_mark = f.mark
+                        scene.textures[k.copy()] = t
+                        rt.frame_views[k.copy()] = f
+                        continue
+                    }
                     device.free(t)
                 }
                 f.texture = None
@@ -306,6 +322,7 @@ fn send_frames(mut rt: Runtime, device: gpu.Device, mut scene: Scene): Result<vo
                     f.texture = device.surface_texture(surf.ptr)?
                 }
                 f.sent_surface = address
+                f.sent_mark = f.mark
             }
         } else if const pixels = f.pending {
             var written = false

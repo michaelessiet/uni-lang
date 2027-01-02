@@ -3280,6 +3280,9 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
 - Touches, flicks and Android's keyboards work the controls as on iOS, and text
   the bundled fonts have no shape for is drawn with the system's fonts, emoji
   in their colours. <!--§19/app-android-hands-->
+- `ui.surface_picture` of an `AHardwareBuffer` of red, green, blue and alpha
+  that the processor can read shows its pixels, and shows them again with each
+  new `frame`. <!--§19/app-android-surface-->
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,
