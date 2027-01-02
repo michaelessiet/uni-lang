@@ -1185,6 +1185,185 @@ fn android_app_on_a_device() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A TLS server for an app on the device to reach, run on this machine: it sends back what a
+/// connection sends.
+const TLS_ECHO: &str = "import io
+import net
+
+fn told(what: str) {
+    print(what)
+    io.flush()
+}
+
+// Sends back what each connection sends, until it has finished.
+async fn answer(own l: net.Listener, own plain: net.Conn) {
+    const c = match await l.handshake(plain) {
+        Ok(c) => c,
+        Err(e) => {
+            told(\"refused: {e.message}\")
+            return
+        }
+    }
+    told(\"connected\")
+    while true {
+        const got = (await c.read()).ok() ?? return
+        if got.len == 0 || (await c.write_bytes(got)).err() != None {
+            break
+        }
+    }
+    c.close()
+}
+
+async fn main(): Result<void> {
+    const l = net.listen_tls(\"127.0.0.1\", 0, \"compiler/tests/tls/cert.pem\", \"compiler/tests/tls/key.pem\", alpn: \"two\")?
+    told(\"port {l.port}\")
+    while true {
+        if const c = (await l.accept_plain()).ok() {
+            answer(l.copy(), c).detach()
+        }
+    }
+}
+";
+
+/// An app that reaches it, with each check of its certificate.
+const ANDROID_TLS: &str = "@experimental import assets
+import fs
+import http
+import net
+import os
+
+// What a connection to the test's server comes to: what it sent back, or why there was none.
+async fn attempt(host: str, ca_file: str, text: str, verify: bool = true): Result<String> {
+    const port = i64.parse(os.args()[1]).ok() ?? 0
+    const plain = (await net.connect(os.args()[2], port, 5000)?).with_timeout(20000)
+    match await net.start_tls(plain, host, verify: verify, ca_file: ca_file, alpn: \"one,two\") {
+        Ok(c) => {
+            const sending = send(c.copy(), text.copy())
+            const back = await c.read_text()?
+            await sending?
+            const said = c.alpn()
+            c.close()
+            return \"{said} {back}\"
+        }
+        Err(e) => return \"no: {e.message}\",
+    }
+}
+
+async fn send(own c: net.Conn, own text: String): Result<void> {
+    await c.write(text)?
+    c.finish_writing()
+    return
+}
+
+// The certificate as a file, in the app's own folder.
+@blocking
+fn unpack(): Result<void> {
+    return fs.write_text(\"cert.pem\", assets.text(\"notes/cert.pem\")?)
+}
+
+async fn main(): Result<void> {
+    await spawn(() => unpack())?
+    print(\"name: {await attempt(\"localhost\", \"cert.pem\", \"hi\")?}\")
+    print(\"address: {await attempt(\"127.0.0.1\", \"cert.pem\", \"hi\")?}\")
+    print(\"another name: {await attempt(\"example.com\", \"cert.pem\", \"hi\")?}\")
+    print(\"another address: {await attempt(\"127.0.0.2\", \"cert.pem\", \"hi\")?}\")
+    print(\"not trusted: {await attempt(\"localhost\", \"\", \"hi\")?}\")
+    print(\"not checked: {await attempt(\"example.com\", \"\", \"hi\", verify: false)?}\")
+    const big = \"0123456789abcdef\".repeat(200000)
+    print(\"a lot: {(await attempt(\"localhost\", \"cert.pem\", big)?) == \"two {big}\"}\")
+    var right = 0
+    for i in 0..40 {
+        if (await attempt(\"localhost\", \"cert.pem\", \"n{i}\")?) == \"two n{i}\" {
+            right += 1
+        }
+    }
+    print(\"one after another: {right}\")
+    // A certificate the system trusts, where the device reaches the internet.
+    match await http.get(\"https://github.com/robots.txt\") {
+        Ok(r) => print(\"internet: {r.status}\"),
+        Err(e) => print(\"internet: {e.message}\"),
+    }
+    print(\"done\")
+}
+";
+
+/// A TLS client in an app, which is Java's (src/android/dev/uni/net/UniTls.java): the certificate
+/// checked as OpenSSL checks it on other systems, the protocol agreed on, much sent both ways at
+/// once, and one connection after another. The device reaches a server on this machine through
+/// adb. Only where `UNI_ANDROID_DEVICE=1`, as `android_app_on_a_device`. §19/app-android-tls
+#[test]
+fn android_tls_on_a_device() {
+    use std::io::BufRead;
+    if std::env::var("UNI_ANDROID_DEVICE").map(|v| v != "1").unwrap_or(true) {
+        skipped!("no device (UNI_ANDROID_DEVICE=1 says adb has one)");
+        return;
+    }
+    let dir = scratch("android-tls");
+    let adb = |args: &[&str]| {
+        let out = Command::new("adb").args(args).output().unwrap();
+        assert!(out.status.success(), "adb {:?}: {}{}", args, text(&out.stdout), text(&out.stderr));
+        text(&out.stdout)
+    };
+    std::fs::write(dir.join("server.uni"), TLS_ECHO).unwrap();
+    let server = dir.join("server");
+    let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", dir.join("server.uni").to_str().unwrap(), "-o", server.to_str().unwrap()]).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let mut server = Command::new(&server).current_dir(root()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    let mut told = std::io::BufReader::new(server.stdout.take().unwrap());
+    told.read_line(&mut line).unwrap();
+    let port = line.trim().strip_prefix("port ").expect("the server's port").to_string();
+    // An emulator has this machine's own address as 10.0.2.2; a phone reaches it through adb.
+    let over = format!("tcp:{}", port);
+    let emulator = adb(&["shell", "getprop", "ro.kernel.qemu"]).trim() == "1";
+    if !emulator {
+        adb(&["reverse", &over, &over]);
+    }
+
+    let project = android_project_of(&dir, ANDROID_TLS, &format!("[\"{}\", \"{}\"]", port, if emulator { "10.0.2.2" } else { "127.0.0.1" }));
+    std::fs::copy(root().join("compiler/tests/tls/cert.pem"), project.join("assets/notes/cert.pem")).unwrap();
+    let triple = if adb(&["shell", "getprop", "ro.product.cpu.abi"]).trim() == "x86_64" { "x86_64-linux-android" } else { "aarch64-linux-android" };
+    let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "notes", "--app", "--target", triple]).current_dir(&dir).env("ANDROID_USER_HOME", dir.join("android-home")).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let _ = Command::new("adb").args(["uninstall", "dev.example.notes"]).output();
+    adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
+    let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
+    adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
+    let started = std::time::Instant::now();
+    let mut log = String::new();
+    while started.elapsed() < std::time::Duration::from_secs(90) {
+        log = adb(&["logcat", "-d", "-T", &since, "-v", "raw", "-s", "Notes:*"]);
+        if log.lines().any(|l| l.trim() == "done") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let _ = server.kill();
+    let _ = server.wait();
+    let mut served = String::new();
+    let _ = std::io::Read::read_to_string(&mut told, &mut served);
+    let _ = Command::new("adb").args(["reverse", "--remove", &over]).output();
+    let lines: Vec<&str> = log.lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with("---------")).collect();
+    println!("{}", lines.join("\n"));
+    let device = || adb(&["logcat", "-d", "-T", &since, "-v", "brief"]);
+    let want = [
+        "name: two hi",
+        "address: two hi",
+        "another name: no: cannot start TLS with example.com: hostname mismatch",
+        "another address: no: cannot start TLS with 127.0.0.2: IP address mismatch",
+        "not trusted: no: cannot start TLS with localhost: the certificate is not trusted: Trust anchor for certification path not found.",
+        "not checked: two hi",
+        "a lot: true",
+        "one after another: 40",
+    ];
+    assert!(lines.len() == want.len() + 2 && lines[..want.len()] == want && lines[want.len() + 1] == "done", "the app said:\n{}\nthe server:\n{}\nand the device:\n{}", log, served, device());
+    // The internet may be out of the device's reach, but what it reaches is trusted.
+    let internet = lines[want.len()];
+    assert!(internet.starts_with("internet: ") && !internet.contains("certificate"), "{}\n{}", internet, device());
+    let _ = adb(&["uninstall", "dev.example.notes"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A program's window on a device (std/native/ui_android.c, std/ui/host.android.uni): drawn to
 /// the screen's edges, answering taps, keys and the on-screen keyboard, drawn again turned on its
 /// side and after the app was away, and Back closing what is open before it leaves the app. The

@@ -3280,6 +3280,10 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
 - Touches, flicks and Android's keyboards work the controls as on iOS, and text
   the bundled fonts have no shape for is drawn with the system's fonts, emoji
   in their colours. <!--§19/app-android-hands-->
+- TLS in such an app is Android's own, with the certificates the device
+  trusts: no OpenSSL is needed in it. A certificate that is not trusted or
+  names another host is refused with the errors of other systems. An app
+  connects; it does not accept TLS connections. <!--§19/app-android-tls-->
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,

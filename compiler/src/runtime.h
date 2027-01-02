@@ -48,6 +48,15 @@
 /* A TLS client through Network.framework (runtime_std.h); servers still use OpenSSL. */
 #define UNI_APPLE_TLS 1
 #endif
+/* A TLS client in an Android app through Java's (runtime_std.h): Android has no OpenSSL that a
+ * program may load. A command-line program built for Android has no Java, and so no TLS. */
+#if defined(UNI_ANDROID_APP)
+#define UNI_JAVA_TLS 1
+#endif
+/* A TLS client is a session of the system's, whose plain text is a socket of its own. */
+#if defined(UNI_APPLE_TLS) || defined(UNI_JAVA_TLS)
+#define UNI_SYSTEM_TLS 1
+#endif
 #if defined(__linux__)
 #include <sys/syscall.h>
 #endif

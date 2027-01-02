@@ -36,6 +36,8 @@ A pull request that a program could notice adds a line under "Unreleased".
   keyboards, the clipboard and the system's fonts ([On Android](docs/std/ui.md#on-android)).
 - `gpu.Device.window_surface` presents frames in a window of X11, Wayland or Android through
   Vulkan's swapchain, with two frames in flight.
+- TLS clients work in Android apps (`net.connect_tls`, `net.start_tls`, `http` over https, WebSockets
+  over `wss`), through the system's own TLS ([net](docs/std/net.md#tls)).
 
 ### Changed
 

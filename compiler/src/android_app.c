@@ -251,6 +251,94 @@ static void uni_android_settle(int ms) {
     usleep(20000); /* for the pump to log what it took last */
 }
 
+/* ---- TLS clients ---- */
+
+/* The Java machine of the app's process, from its first activity. */
+static JavaVM *uni_android_vm;
+
+#ifdef UNI_ATLS_OF
+/* A program that makes a TLS connection (runtime_std.h, `UNI_JAVA_TLS`) loads dev.uni.net.UniTls
+   (android/dev/uni/net/UniTls.java) as the first one starts, from `uni_android_tls_dex`. */
+static pthread_once_t uni_android_tls_once = PTHREAD_ONCE_INIT;
+static jclass uni_android_tls_class;
+static jmethodID uni_android_tls_open;
+static const char *uni_android_tls_problem = "the app has no Java machine";
+
+/* `env` of the calling thread, attached to Java until `uni_android_detach` if it was not. */
+static JNIEnv *uni_android_attach(int *attached) {
+    JNIEnv *env = NULL;
+    *attached = 0;
+    if (!uni_android_vm) return NULL;
+    if ((*uni_android_vm)->GetEnv(uni_android_vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK) return env;
+    env = NULL;
+    if ((*uni_android_vm)->AttachCurrentThread(uni_android_vm, &env, NULL) != JNI_OK) return NULL;
+    *attached = 1;
+    return env;
+}
+
+static void JNICALL uni_android_tls_settled(JNIEnv *env, jclass cls, jlong session, jint state, jstring what) {
+    (void)cls;
+    const char *text = what ? (*env)->GetStringUTFChars(env, what, NULL) : NULL;
+    uni_atls_settle((uni_atls *)(intptr_t)session, state, text);
+    if (text) (*env)->ReleaseStringUTFChars(env, what, text);
+}
+
+static void JNICALL uni_android_tls_ended(JNIEnv *env, jclass cls, jlong session) {
+    (void)env, (void)cls;
+    uni_atls_unref((uni_atls *)(intptr_t)session);
+}
+
+static void uni_android_tls_load(void) {
+    int attached;
+    JNIEnv *env = uni_android_attach(&attached);
+    if (!env) return;
+    uni_android_tls_problem = "Java's TLS could not be loaded";
+    if ((*env)->PushLocalFrame(env, 16) == 0) {
+        jobject dex = (*env)->NewDirectByteBuffer(env, (void *)uni_android_tls_dex, sizeof uni_android_tls_dex);
+        jclass loaders = (*env)->FindClass(env, "dalvik/system/InMemoryDexClassLoader");
+        jmethodID make = loaders ? (*env)->GetMethodID(env, loaders, "<init>", "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V") : NULL;
+        jobject loader = dex && make ? (*env)->NewObject(env, loaders, make, dex, NULL) : NULL;
+        jmethodID load = loader ? (*env)->GetMethodID(env, loaders, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") : NULL;
+        jclass cls = load ? (*env)->CallObjectMethod(env, loader, load, (*env)->NewStringUTF(env, "dev.uni.net.UniTls")) : NULL;
+        JNINativeMethod natives[] = {
+            {"settled", "(JILjava/lang/String;)V", (void *)uni_android_tls_settled},
+            {"ended", "(J)V", (void *)uni_android_tls_ended},
+        };
+        if (cls && !(*env)->ExceptionCheck(env) && (*env)->RegisterNatives(env, cls, natives, 2) == 0) {
+            uni_android_tls_open = (*env)->GetStaticMethodID(env, cls, "open", "(IIJLjava/lang/String;I[BZLjava/lang/String;)V");
+            if (uni_android_tls_open) uni_android_tls_class = (*env)->NewGlobalRef(env, cls);
+        }
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionDescribe(env);
+            (*env)->ExceptionClear(env);
+        }
+        (*env)->PopLocalFrame(env, NULL);
+    }
+    if (attached) (*uni_android_vm)->DetachCurrentThread(uni_android_vm);
+}
+
+static const char *uni_android_tls(int server, int program, void *session, const char *host, int check, const uint8_t *trusted, int64_t trusted_len, bool only, const char *alpn) {
+    pthread_once(&uni_android_tls_once, uni_android_tls_load);
+    int attached;
+    JNIEnv *env = uni_android_tls_class ? uni_android_attach(&attached) : NULL;
+    if (!env) return uni_android_tls_problem;
+    const char *why = "Java's TLS could not start a thread";
+    if ((*env)->PushLocalFrame(env, 8) == 0) {
+        jstring to = (*env)->NewStringUTF(env, host), protocols = alpn ? (*env)->NewStringUTF(env, alpn) : NULL;
+        jbyteArray pem = trusted_len ? (*env)->NewByteArray(env, (jsize)trusted_len) : NULL;
+        if (pem) (*env)->SetByteArrayRegion(env, pem, 0, (jsize)trusted_len, (const jbyte *)trusted);
+        if (!(*env)->ExceptionCheck(env)) {
+            (*env)->CallStaticVoidMethod(env, uni_android_tls_class, uni_android_tls_open, (jint)server, (jint)program, (jlong)(intptr_t)session, to, (jint)check, pem, (jboolean)only, protocols);
+            if (!(*env)->ExceptionCheck(env)) why = NULL;
+        }
+        (*env)->ExceptionClear(env);
+        (*env)->PopLocalFrame(env, NULL);
+    }
+    if (attached) (*uni_android_vm)->DetachCurrentThread(uni_android_vm);
+    return why;
+}
+#endif
+
 /* ---- the activity ---- */
 
 int main(int argc, char **argv);
@@ -439,6 +527,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     if (again) return;
     uni_android_assets = activity->assetManager;
     uni_android_environment();
+    uni_android_vm = activity->vm;
     /* Files the program writes go in the app's own folder; the current folder is `/`. */
     if (activity->internalDataPath) {
         mkdir(activity->internalDataPath, 0700);

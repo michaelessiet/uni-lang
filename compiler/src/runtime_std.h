@@ -1764,6 +1764,118 @@ static void uni_atls_release(uni_atls *s) {
 }
 #endif
 
+/* ---------- TLS clients through Java's (`UNI_JAVA_TLS`: Android apps) ----------
+ * As on Apple's systems, a session is the system's: a thread of Java's
+ * (compiler/src/android/dev/uni/net/UniTls.java, which android_app.c starts) shakes hands, checks
+ * the certificate and relays between the program's socket to the server and one end of a socket
+ * pair, whose other end (`app`) the program reads and writes as plain text. */
+#ifdef UNI_JAVA_TLS
+#include <stdatomic.h>
+
+typedef struct uni_atls {
+    atomic_int refs;      /* the program's handle, and the thread */
+    atomic_int state;     /* 0 shaking hands, 1 ready, 2 failed */
+    int app;              /* the program's end of the pair */
+    int notify[2];        /* a byte when the handshake has ended, either way: the end the program
+                             waits on, its own to close, and the thread's */
+    char reason[512];
+    char alpn_got[256];   /* the protocol the server chose, or empty */
+} uni_atls;
+
+/* android_app.c: starts the thread that relays between `server` and `program`, which are its to
+ * close, and calls `uni_atls_settle` and `uni_atls_unref` with `session`. Why it could not, or
+ * NULL. `trusted` holds PEM certificates, trusted alone (`only`) or beside the system's. */
+static const char *uni_android_tls(int server, int program, void *session, const char *host, int check, const uint8_t *trusted, int64_t trusted_len, bool only, const char *alpn);
+
+#define UNI_ATLS_HANDLE(s) ((int64_t)(intptr_t)(s) | 1)
+#define UNI_ATLS_OF(tls) (((tls) & 1) ? (uni_atls *)(intptr_t)((tls) & ~(int64_t)1) : NULL)
+
+static void uni_atls_unref(uni_atls *s) {
+    if (atomic_fetch_sub(&s->refs, 1) != 1) return;
+    close(s->notify[1]);
+    free(s);
+}
+
+/* The handshake ended, with the protocol agreed on or why it failed: the operation waiting on
+ * `notify` wakes up. */
+static void uni_atls_settle(uni_atls *s, int state, const char *what) {
+    if (atomic_load(&s->state) != 0) return;
+    if (state == 1) snprintf(s->alpn_got, sizeof s->alpn_got, "%s", what ? what : "");
+    else snprintf(s->reason, sizeof s->reason, "%s", what ? what : "the handshake failed");
+    atomic_store(&s->state, state);
+    char b = 1;
+    (void)!send(s->notify[1], &b, 1, MSG_NOSIGNAL);
+}
+
+/* Starts TLS over the connected socket `fd` to `host`; the session, or NULL with `err` set. */
+static uni_atls *uni_atls_start(int64_t fd, uni_str host, int64_t check, uni_str ca, uni_str alpn, uni_String *err) {
+    /* The certificates given: a file of their own (`ca_file`), or OpenSSL's variable, as the
+     * documentation of `net` promises, whose certificates are trusted beside the system's, and a
+     * file that cannot be read adds none. */
+    uni_String pem = {0};
+    const char *beside = getenv("SSL_CERT_FILE");
+    if (ca.len || (check > 0 && beside && beside[0])) {
+        char *path = ca.len ? uni_cpath(ca) : NULL;
+        FILE *f = fopen(path ? path : beside, "rb");
+        int code = errno;
+        free(path);
+        if (!f && ca.len) {
+            *err = uni_net_error("load the trusted certificates in", ca, -1, uni_errno_text(code));
+            return NULL;
+        }
+        uint8_t buf[8192];
+        size_t got;
+        while (f && (got = fread(buf, 1, sizeof buf, f)) > 0) uni_string_push(&pem, (uni_str){buf, (int64_t)got});
+        if (f) fclose(f);
+        if (!pem.len || !memmem(pem.ptr, (size_t)pem.len, "-----BEGIN CERTIFICATE-----", 27)) {
+            uni_string_drop(&pem);
+            pem = (uni_String){0};
+            if (ca.len) {
+                *err = uni_net_error("load the trusted certificates in", ca, -1, "it holds no PEM certificate");
+                return NULL;
+            }
+        }
+    }
+    uni_atls *s = (uni_atls *)calloc(1, sizeof *s);
+    atomic_init(&s->refs, 2);
+    atomic_init(&s->state, 0);
+    int pair[2] = {-1, -1};
+    s->notify[0] = s->notify[1] = -1;
+    int server = fcntl((int)fd, F_DUPFD_CLOEXEC, 0);
+    const char *why = NULL;
+    if (server < 0 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, s->notify) != 0 || socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair) != 0) why = uni_errno_text(errno);
+    char *h = uni_cpath(host), *a = alpn.len ? uni_cpath(alpn) : NULL;
+    if (!why) why = uni_android_tls(server, pair[1], s, h, (int)check, pem.ptr, pem.len, ca.len > 0, a);
+    free(h);
+    free(a);
+    uni_string_drop(&pem);
+    if (why) {
+        *err = uni_net_error("start TLS with", host, -1, why);
+        if (server >= 0) close(server);
+        for (int i = 0; i < 2; i++) {
+            if (pair[i] >= 0) close(pair[i]);
+            if (s->notify[i] >= 0) close(s->notify[i]);
+        }
+        free(s);
+        return NULL;
+    }
+    s->app = pair[0];
+    return s;
+}
+
+/* The program is done with the session: its end of the pair closes, which the thread hears: what
+ * the program wrote still goes out, and the thread ends. */
+static void uni_atls_release(uni_atls *s) {
+    if (!s) return;
+    /* Both with `uni_close`, as the program's loop may have waited on them: closed from the
+     * thread, the next descriptor with the same number would never wake it. */
+    if (s->app >= 0) uni_close(s->app);
+    uni_close(s->notify[0]);
+    s->app = s->notify[0] = -1;
+    uni_atls_unref(s);
+}
+#endif
+
 /* ---------- operations on sockets ---------- */
 
 /* `write` to a pipe whose reader may have gone: an error instead of `SIGPIPE`. macOS marks the
@@ -1793,7 +1905,7 @@ static ssize_t uni_pipe_write(int fd, const void *p, size_t n) {
 enum { UNI_OP_READ, UNI_OP_WRITE, UNI_OP_ACCEPT, UNI_OP_TLS_CONNECT, UNI_OP_TLS_ACCEPT, UNI_OP_CONNECT };
 
 /* A TLS session whose handshake did not finish. */
-#ifdef UNI_APPLE_TLS
+#ifdef UNI_SYSTEM_TLS
 #define uni_tls_pending_free(op) ((op)->kind == UNI_OP_TLS_CONNECT ? uni_atls_release((uni_atls *)(op)->ssl) : uni_ssl.SSL_free((op)->ssl))
 #else
 #define uni_tls_pending_free(op) uni_ssl.SSL_free((op)->ssl)
@@ -1958,9 +2070,10 @@ static int uni_netop_attempt(uni_io *io) {
     }
     case UNI_OP_TLS_CONNECT:
     case UNI_OP_TLS_ACCEPT: {
-#ifdef UNI_APPLE_TLS
+#ifdef UNI_SYSTEM_TLS
         if (op->kind == UNI_OP_TLS_CONNECT) {
-        /* Network.framework shakes hands on its own queue, and writes to `notify` when done. */
+        /* The system shakes hands on a queue or a thread of its own, and writes to `notify`
+         * when done. */
         uni_atls *s = (uni_atls *)op->ssl;
         int state = atomic_load(&s->state);
         if (state == 0) {
@@ -2053,8 +2166,8 @@ static void uni_netop_init(uni_netop *op, int kind, int64_t fd, int64_t tls, int
     op->io.expire = uni_netop_expire;
     op->io.fail = uni_netop_closed;
     op->io.deadline = timeout_ms > 0 ? uni_deadline_after(uni_now_ms(), timeout_ms) : 0;
-#ifdef UNI_APPLE_TLS
-    /* A Network.framework session's plain text is a socket of its own, which `fd` already is
+#ifdef UNI_SYSTEM_TLS
+    /* A session of the system's has its plain text on a socket of its own, which `fd` already is
      * (`uni_sys_tls_fd`). */
     if (UNI_ATLS_OF(tls)) tls = 0;
 #endif
@@ -2080,7 +2193,7 @@ static void uni_netop_accept(uni_netop *op, int64_t fd, int64_t timeout_ms) {
     uni_netop_init(op, UNI_OP_ACCEPT, fd, 0, timeout_ms);
 }
 
-#ifdef UNI_APPLE_TLS
+#ifdef UNI_SYSTEM_TLS
 /* A handshake through Network.framework (`uni_atls_start`), waited for on its `notify` pipe. */
 static bool uni_netop_tls_start(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca, uni_str alpn) {
     uni_netop_init(op, UNI_OP_TLS_CONNECT, fd, 0, timeout_ms);
@@ -2694,7 +2807,7 @@ static int64_t uni_sys_local_port(int64_t fd) {
  * dropped finishes with an error instead of waiting for ever, or on another socket given the
  * same number. */
 static void uni_sys_close(int64_t fd, int64_t tls) {
-#ifdef UNI_APPLE_TLS
+#ifdef UNI_SYSTEM_TLS
     if (UNI_ATLS_OF(tls)) {
         uni_atls *s = UNI_ATLS_OF(tls);
         uni_io_fail_fd(fd >= 0 ? (int)fd : s->app, "the connection was closed");
@@ -2716,7 +2829,7 @@ static void uni_sys_close(int64_t fd, int64_t tls) {
  * the end. The descriptor stays open, so it cannot be reused while something still holds it;
  * `uni_sys_close` frees it. */
 static void uni_sys_shutdown(int64_t fd, int64_t tls) {
-#ifdef UNI_APPLE_TLS
+#ifdef UNI_SYSTEM_TLS
     /* The end of the session's own socket ends the connection too (`uni_atls_relay_plain`). */
     if (UNI_ATLS_OF(tls)) tls = 0;
 #endif
@@ -2748,7 +2861,7 @@ static void uni_sys_stop_listening(int64_t fd) {
 }
 
 static void uni_sys_shutdown_write(int64_t fd, int64_t tls) {
-#ifdef UNI_APPLE_TLS
+#ifdef UNI_SYSTEM_TLS
     if (UNI_ATLS_OF(tls)) tls = 0;
 #endif
     if (tls) UNI_SSL_GUARDED(uni_ssl.SSL_shutdown((void *)(intptr_t)tls));
@@ -2758,7 +2871,7 @@ static void uni_sys_shutdown_write(int64_t fd, int64_t tls) {
 /* The descriptor a TLS connection is read and written through: the socket itself, or with
  * Network.framework the session's own (`uni_atls`). */
 static int64_t uni_sys_tls_fd(int64_t fd, int64_t tls) {
-#ifdef UNI_APPLE_TLS
+#ifdef UNI_SYSTEM_TLS
     if (UNI_ATLS_OF(tls)) return UNI_ATLS_OF(tls)->app;
 #endif
     (void)tls;
@@ -2771,7 +2884,7 @@ static uni_String uni_sys_tls_alpn(int64_t tls) {
     uni_String out = {0};
     const unsigned char *p = NULL;
     unsigned int n = 0;
-#ifdef UNI_APPLE_TLS
+#ifdef UNI_SYSTEM_TLS
     if (UNI_ATLS_OF(tls)) {
         const char *got = UNI_ATLS_OF(tls)->alpn_got;
         p = (const unsigned char *)got;
