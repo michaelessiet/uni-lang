@@ -463,6 +463,8 @@ icon_foreground = "icon-fg.png"     # an adaptive icon: its foreground, best 432
 icon_background = "#1E1E2E"         # and its background colour
 keystore = "android/release.jks"    # by default the debug key
 key_alias = "upload"
+code = "android/classes.dex"        # Java of the app's own, compiled (below)
+backup = false                      # by default Android may copy the app's files to a backup
 ```
 
 ```
@@ -480,7 +482,7 @@ $ adb logcat -s Notes
 for the emulator on an x86_64 machine, and an API level after `android` raises the oldest
 Android the app installs on, as `--target aarch64-linux-android31` for Android 12.
 
-**How it runs.** The APK holds no Java: the program is a library, `lib/arm64-v8a/libmain.so`,
+**How it runs.** The APK holds no Java but the app's own (below): the program is a library, `lib/arm64-v8a/libmain.so`,
 for Android's own NativeActivity, which loads it when the app opens. The program's `main` runs
 on a thread of its own, with its name and the `[app]` arguments in `os.args()`, in the app's own
 folder (which is also `HOME`), so files it writes stay with the app, and `TMPDIR` is the app's
@@ -505,6 +507,7 @@ or it is set to an empty text again.
 | `AndroidManifest.xml` | The id, the versions, the permissions, the label and the activity |
 | `lib/ABI/libmain.so` | The program, uncompressed and on a 16 KB boundary, so Android maps it from the APK |
 | `assets/` | The [assets folder](../std/assets.md), which `std assets` and `ui.asset` read through Android's `AAssetManager` |
+| `classes.dex` | The app's own Java, with `code` |
 | `res/` | The name and the icon |
 
 **The icon** is made at Android's five densities, 48 to 192 pixels, from the `[app]` icon, with
@@ -513,6 +516,29 @@ launcher's choosing, and draws an icon that is not adaptive smaller, on white, i
 `icon_foreground` and `icon_background` give an adaptive icon instead, whose foreground is 108
 by 108 density-independent pixels, of which the middle 72 are always shown and the middle 66 are
 safe from the shape.
+
+**Java of the app's own.** Much of Android is only there for Java: keys in the phone's Keystore, the
+prompt for a fingerprint, the page to choose a photo. `code` names a `.dex` file, the app's own
+classes as the SDK's `d8` compiles them, which goes in the APK as `classes.dex`; `uni` runs no Java
+compiler. The app's C ([native code](native-code.md)) calls it through JNI, from the activity:
+
+```c
+#include <android/native_activity.h>
+
+ANativeActivity *uni_android_app(void);   /* uni's: the activity showing now, or NULL */
+
+/* A class of the app's, which the activity's class loader knows. */
+static jclass app_class(JNIEnv *env, jobject activity, const char *name) {
+    jclass c = (*env)->GetObjectClass(env, activity);
+    jobject loader = (*env)->CallObjectMethod(env, activity, (*env)->GetMethodID(env, c, "getClassLoader", "()Ljava/lang/ClassLoader;"));
+    jclass l = (*env)->GetObjectClass(env, loader);
+    return (*env)->CallObjectMethod(env, loader, (*env)->GetMethodID(env, l, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;"), (*env)->NewStringUTF(env, name));
+}
+```
+
+A thread of the program's first attaches itself to Java's machine, `activity->vm`, and detaches
+itself before it ends. What an activity is told, such as a photo that was chosen, a `Fragment` of
+the app's own can be told too.
 
 **Signing.** An APK must be signed to install. Without a keystore it is signed with the debug
 key, the one Android Studio uses, made the first time in `~/.android/debug.keystore`

@@ -87,6 +87,11 @@ pub struct Android {
     /// The keystore that signs a release, and its key's alias; by default the debug key.
     pub keystore: Option<PathBuf>,
     pub key_alias: Option<String>,
+    /// Java classes of the app's own, compiled for Android (a `.dex` file), which its native
+    /// code calls.
+    pub code: Option<PathBuf>,
+    /// Whether Android may copy the app's files to the person's backup, as it does by default.
+    pub backup: Option<bool>,
 }
 
 /// The `[app.macos]` table.
@@ -399,10 +404,23 @@ fn read_android(root: &Path, path: &Path, table: Option<&std::collections::BTree
                 android.keystore = Some(p);
             }
             ("key_alias", Value::Str(s)) if !s.is_empty() => android.key_alias = Some(s.clone()),
+            ("code", Value::Str(s)) if !s.is_empty() => {
+                let p = root.join(s);
+                let mut start = [0u8; 4];
+                if let Err(e) = std::fs::File::open(&p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut start)) {
+                    return Err(at(format!("cannot read `code`, {}: {}", p.display(), e)));
+                }
+                if &start != b"dex\n" {
+                    return Err(at(format!("`code` is Java compiled for Android, a `.dex` file as `d8` writes, which {} is not", p.display())));
+                }
+                android.code = Some(p);
+            }
+            ("backup", Value::Bool(b)) => android.backup = Some(*b),
+            ("backup", _) => return Err(at("`backup` is true or false".into())),
             ("permissions", _) => return Err(at("`permissions` is a list of strings, as in [\"android.permission.INTERNET\"]".into())),
             ("version_code", _) => return Err(at("`version_code` is a whole number from 1 to 2100000000".into())),
-            ("icon_foreground" | "icon_background" | "keystore" | "key_alias", _) => return Err(at(format!("`{}` is a string, in quotes, not empty", key))),
-            _ => return Err(at(format!("unknown setting `{}`; it takes permissions, version_code, icon_foreground, icon_background, keystore and key_alias", key))),
+            ("icon_foreground" | "icon_background" | "keystore" | "key_alias" | "code", _) => return Err(at(format!("`{}` is a string, in quotes, not empty", key))),
+            _ => return Err(at(format!("unknown setting `{}`; it takes permissions, version_code, icon_foreground, icon_background, keystore, key_alias, code and backup", key))),
         }
     }
     if android.icon_foreground.is_some() != android.icon_background.is_some() {
@@ -1188,6 +1206,9 @@ mod tests {
         assert_eq!((a.version_code, a.icon_foreground, a.icon_background.as_deref()), (Some(12), Some(dir.join("fg.png")), Some("#1e1e2e")));
         assert_eq!((a.keystore, a.key_alias.as_deref()), (Some(dir.join("release.jks")), Some("upload")));
         for (bad, says) in [
+            ("code = \"missing.dex\"", "cannot read `code`"),
+            ("code = \"fg.png\"", "cannot read `code`"),
+            ("backup = 1", "true or false"),
             ("permissions = \"INTERNET\"", "is a list of strings"),
             ("permissions = [\"android..X\"]", "not a permission's name"),
             ("version_code = 0", "from 1 to 2100000000"),

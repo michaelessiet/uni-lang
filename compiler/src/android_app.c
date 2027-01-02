@@ -353,6 +353,16 @@ static ANativeActivity *uni_android_activity;
 static int uni_android_ending;
 static volatile int uni_android_code = 101;
 
+/* For C of the app's own (`[native.target.android]`), which calls Android's Java with it: the
+   activity showing now, or NULL between two of them. Its `clazz` is the activity itself, whose
+   class loader knows the classes of `[app.android] code`. */
+ANativeActivity *uni_android_app(void) {
+    pthread_mutex_lock(&uni_android_lock);
+    ANativeActivity *activity = uni_android_activity;
+    pthread_mutex_unlock(&uni_android_lock);
+    return activity;
+}
+
 /* Ends the program: the log gets what was printed, the activity is finished, and the process
    ends when Android has destroyed it (or after five seconds). Never returns. */
 static void uni_android_end(int code) {

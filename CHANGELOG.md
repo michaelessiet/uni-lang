@@ -38,6 +38,8 @@ A pull request that a program could notice adds a line under "Unreleased".
   Vulkan's swapchain, with two frames in flight.
 - TLS clients work in Android apps (`net.connect_tls`, `net.start_tls`, `http` over https, WebSockets
   over `wss`), through the system's own TLS ([net](docs/std/net.md#tls)).
+- An Android app can hold Java classes of its own, compiled, for its native code to call
+  (`[app.android] code`), and keep its files out of the phone's backup (`backup = false`).
 
 ### Changed
 

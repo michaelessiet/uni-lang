@@ -1185,6 +1185,32 @@ fn android_app_on_a_device() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Java of an app's own in its APK (`[app.android] code`, tests/app/android/Hello.java), which C of
+/// the app's calls, and which calls it back. Only where `UNI_ANDROID_DEVICE=1`, as
+/// `android_app_on_a_device`. §19/app-android
+#[test]
+fn android_code_on_a_device() {
+    if std::env::var("UNI_ANDROID_DEVICE").map(|v| v != "1").unwrap_or(true) {
+        skipped!("no device (UNI_ANDROID_DEVICE=1 says adb has one)");
+        return;
+    }
+    let dir = scratch("android-code");
+    let notes = android_project(&dir);
+    std::fs::copy(root().join("compiler/tests/app/android/hello.dex"), notes.join("hello.dex")).unwrap();
+    let table = std::fs::read_to_string(notes.join("uni.toml")).unwrap();
+    std::fs::write(notes.join("uni.toml"), format!("{}code = \"hello.dex\"\nbackup = false\n\n[native.target.android]\nsources = [\"hello.c\"]\n", table)).unwrap();
+    std::fs::write(
+        notes.join("hello.c"),
+        r#"#include <android/native_activity.h>
+#include <string.h>
+
+ANativeActivity *uni_android_app(void);
+
+static jstring asked(JNIEnv *env, jclass c) {
+    (void)c;
+    return (*env)->NewStringUTF(env, "hello");
+}
+
 /// A TLS server for an app on the device to reach, run on this machine: it sends back what a
 /// connection sends.
 const TLS_ECHO: &str = "import io

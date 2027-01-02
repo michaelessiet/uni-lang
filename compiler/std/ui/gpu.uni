@@ -1329,7 +1329,7 @@ pub struct Device {
             return false
         }
         for s in surfaces {
-            s.target.let_go()
+            s.target?.let_go()
         }
         return true
     }

@@ -3267,7 +3267,8 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
   process ends. The assets folder is the APK's `assets/`. The icon is made at
   Android's five densities, or `[app.android] icon_foreground` and
   `icon_background` give an adaptive icon. `[app.android]` also takes
-  `permissions` and `version_code` (by default 1.2.3 is 1002003). The APK is
+  `permissions`, `version_code` (by default 1.2.3 is 1002003), `code`, a `.dex` file
+  of the app's own Java classes for its native code to call, and `backup`. The APK is
   signed with the debug key, made the first time in `~/.android` (or
   `ANDROID_USER_HOME`), or with `[app.android] keystore` and `key_alias`, the
   keystore's password from `UNI_ANDROID_KEYSTORE_PASSWORD`. `--static`,
