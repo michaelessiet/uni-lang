@@ -1542,7 +1542,7 @@ fn android_edit_on_a_device() {
     let mut y = h * 0.72;
     while y < h * 0.9 {
         let had = told("one ").len();
-        tap(w * 0.45, y);
+        tap(w * 0.48, y);
         pause(700);
         let t = told("one ");
         let typed = t.last().filter(|_| t.len() > had).map(|l| l.trim_end_matches('>').to_lowercase()).unwrap_or_default();
@@ -1575,7 +1575,7 @@ fn android_edit_on_a_device() {
     // Two letters, and the middle one of the words the keyboard suggests for them.
     tap(w / 2.0, one);
     pause(1500);
-    tap(w * 0.45, first);
+    tap(w * 0.48, first);
     pause(700);
     tap(w * 0.6, second);
     wait("one ", &|t| t.last().is_some_and(|l| l.to_lowercase() == "<th>"));
