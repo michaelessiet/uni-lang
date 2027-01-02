@@ -521,7 +521,9 @@ int uni_android_ui_input(ANativeActivity *activity, const AInputEvent *event) {
         return 1;
     }
     int c = ui_character(activity, event);
-    int ours = c > 0 || code == AKEYCODE_DEL || code == AKEYCODE_FORWARD_DEL || code == AKEYCODE_ENTER || code == AKEYCODE_NUMPAD_ENTER || code == AKEYCODE_TAB ||
+    /* With Ctrl or Meta held a letter or a digit is no character of Android's: a shortcut. */
+    int shortcut = (AKeyEvent_getMetaState(event) & (AMETA_CTRL_ON | AMETA_META_ON)) && ((code >= AKEYCODE_A && code <= AKEYCODE_Z) || (code >= AKEYCODE_0 && code <= AKEYCODE_9));
+    int ours = c > 0 || shortcut || code == AKEYCODE_DEL || code == AKEYCODE_FORWARD_DEL || code == AKEYCODE_ENTER || code == AKEYCODE_NUMPAD_ENTER || code == AKEYCODE_TAB ||
                code == AKEYCODE_ESCAPE || (code >= AKEYCODE_DPAD_UP && code <= AKEYCODE_DPAD_CENTER) || code == AKEYCODE_MOVE_HOME || code == AKEYCODE_MOVE_END ||
                code == AKEYCODE_PAGE_UP || code == AKEYCODE_PAGE_DOWN || code == AKEYCODE_CUT || code == AKEYCODE_COPY || code == AKEYCODE_PASTE;
     if (!ours) return 0;
