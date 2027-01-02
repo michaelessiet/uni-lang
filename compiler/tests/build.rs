@@ -994,6 +994,80 @@ fn main() {
 }
 ";
 
+/// A `FrameView` of a hardware buffer, which a tap writes again: from red over green to blue over
+/// red, and then to a smaller one of green over blue.
+const ANDROID_SURFACE: &str = "@experimental import ui
+
+extern fn picture_make(w: i32, h: i32): *void
+extern fn picture_fill(buffer: *void, top: u32, bottom: u32)
+extern fn picture_free(buffer: *void)
+
+struct App implements ui.Component {
+    @state n: i64 = 0
+    @state screen: ui.Picture = ui.Picture {}
+    @state buffer: i64 = 0
+
+    fn tapped(mut self) {
+        self.n += 1
+        unsafe {
+            if self.n != 2 {
+                const was = self.buffer
+                self.buffer = (if self.n == 1 { picture_make(300, 500) } else { picture_make(64, 32) }) as i64
+                // The picture keeps the last one for as long as it shows it.
+                if was != 0 {
+                    picture_free(was as u64 as *void)
+                }
+            }
+            const p = self.buffer as u64 as *void
+            match self.n {
+                1 => picture_fill(p, 0xff0000ff, 0xff00ff00)
+                2 => picture_fill(p, 0xffff0000, 0xff0000ff)
+                _ => picture_fill(p, 0xff00ff00, 0xffff0000)
+            }
+            self.screen = ui.surface_picture(p, frame: self.n as u64)
+        }
+        print(\"tapped {self.n}, {self.screen.width} by {self.screen.height}\")
+    }
+
+    fn view(self): ui.View<App> {
+        return Window(\"Notes\", safe_area: false) {
+            Pressable(on_click: (mut me) => me.tapped(), label: \"Screen\", grow: 1, background: Hex(\"#ffffff\")) {
+                FrameView(self.screen, label: \"Screen\", grow: 1, fit: Fill)
+            }
+        }
+    }
+}
+
+fn main() {
+    ui.run(App {})
+}
+";
+
+/// The C of `ANDROID_SURFACE`: hardware buffers, written by the processor.
+const ANDROID_SURFACE_C: &str = "#include <android/hardware_buffer.h>
+
+void *picture_make(int32_t w, int32_t h) {
+    AHardwareBuffer_Desc d = {.width = (uint32_t)w, .height = (uint32_t)h, .layers = 1, .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM, .usage = AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN | AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN};
+    AHardwareBuffer *b = 0;
+    return AHardwareBuffer_allocate(&d, &b) == 0 ? b : 0;
+}
+
+void picture_fill(void *buffer, uint32_t top, uint32_t bottom) {
+    AHardwareBuffer_Desc d;
+    AHardwareBuffer_describe(buffer, &d);
+    void *at = 0;
+    if (AHardwareBuffer_lock(buffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, 0, &at) != 0) return;
+    for (uint32_t y = 0; y < d.height; y++) {
+        for (uint32_t x = 0; x < d.width; x++) ((uint32_t *)at)[y * d.stride + x] = y < d.height / 2 ? top : bottom;
+    }
+    AHardwareBuffer_unlock(buffer, 0);
+}
+
+void picture_free(void *buffer) {
+    AHardwareBuffer_release(buffer);
+}
+";
+
 /// A window with what a phone's hand and fonts do: a face and a character of a script the bundled
 /// fonts lack, a long list, and a password.
 const ANDROID_HANDS: &str = "@experimental import ui
@@ -1455,6 +1529,75 @@ fn android_tls_on_a_device() {
     assert!(internet.starts_with("internet: ") && !internet.contains("certificate"), "{}\n{}", internet, device());
     let _ = adb(&["uninstall", "dev.example.notes"]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The pictures of `ui.surface_picture` on Android, hardware buffers: shown, and shown again when
+/// they were written again or another takes their place. Only where `UNI_ANDROID_DEVICE=1`, as
+/// `android_app_on_a_device`. §19/app-android-surface
+#[test]
+fn android_surface_on_a_device() {
+    if std::env::var("UNI_ANDROID_DEVICE").map(|v| v != "1").unwrap_or(true) {
+        skipped!("no device (UNI_ANDROID_DEVICE=1 says adb has one)");
+        return;
+    }
+    let dir = scratch("android-surface");
+    let notes = android_project_of(&dir, ANDROID_SURFACE, "[]");
+    std::fs::write(notes.join("picture.c"), ANDROID_SURFACE_C).unwrap();
+    let table = std::fs::read_to_string(notes.join("uni.toml")).unwrap();
+    std::fs::write(notes.join("uni.toml"), format!("{}\n[native.target.android]\nsources = [\"picture.c\"]\nlibraries = [\"nativewindow\"]\n", table)).unwrap();
+    let adb = |args: &[&str]| {
+        let out = Command::new("adb").args(args).output().unwrap();
+        assert!(out.status.success(), "adb {:?}: {}{}", args, text(&out.stdout), text(&out.stderr));
+        text(&out.stdout)
+    };
+    let triple = if adb(&["shell", "getprop", "ro.product.cpu.abi"]).trim() == "x86_64" { "x86_64-linux-android" } else { "aarch64-linux-android" };
+    let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "notes", "--app", "--target", triple]).current_dir(&dir).env("ANDROID_USER_HOME", dir.join("android-home")).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let _ = Command::new("adb").args(["uninstall", "dev.example.notes"]).output();
+    adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
+    let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
+    adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
+    // The colours of two points of the screen, one in each half.
+    let halves = || {
+        let out = Command::new("adb").args(["exec-out", "screencap"]).output().unwrap().stdout;
+        let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().unwrap()) as usize;
+        let (w, h) = (word(0), word(4));
+        let pixels = &out[out.len() - w * h * 4..];
+        let at = |y: usize| {
+            let p = &pixels[(y * w + w / 2) * 4..][..3];
+            [p[0], p[1], p[2]]
+        };
+        (w, h, [at(h / 4), at(h * 3 / 4)])
+    };
+    let shows = |what: &str, want: [[u8; 3]; 2]| {
+        let started = std::time::Instant::now();
+        loop {
+            let (w, h, got) = halves();
+            if got.iter().flatten().zip(want.iter().flatten()).all(|(a, b)| a.abs_diff(*b) < 12) {
+                if let Ok(to) = std::env::var("UNI_ANDROID_PICTURES") {
+                    std::fs::create_dir_all(&to).unwrap();
+                    let png = Command::new("adb").args(["exec-out", "screencap", "-p"]).output().unwrap().stdout;
+                    std::fs::write(Path::new(&to).join(format!("surface-{}.png", what)), png).unwrap();
+                }
+                return (w, h);
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(30), "{}: the screen has {:?} where {:?} was wanted; the device said:\n{}", what, got, want, adb(&["logcat", "-d", "-T", &since, "-v", "brief"]));
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+    };
+    const WHITE: [u8; 3] = [255; 3];
+    const RED: [u8; 3] = [255, 0, 0];
+    const GREEN: [u8; 3] = [0, 255, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+    let (w, h) = shows("none", [WHITE, WHITE]);
+    for (what, want) in [("first", [RED, GREEN]), ("written-again", [BLUE, RED]), ("another", [GREEN, BLUE])] {
+        adb(&["shell", "input", "tap", &format!("{}", w / 2), &format!("{}", h / 4)]);
+        shows(what, want);
+    }
+    let log = adb(&["logcat", "-d", "-T", &since, "-v", "raw", "-s", "Notes:*"]);
+    for line in ["tapped 1, 300 by 500", "tapped 2, 300 by 500", "tapped 3, 64 by 32"] {
+        assert!(log.lines().any(|l| l.trim() == line), "no `{}` in:\n{}", line, log);
+    }
 }
 
 /// A program's window on a device (std/native/ui_android.c, std/ui/host.android.uni): drawn to

@@ -243,8 +243,10 @@ at less than half a frame's size may alias, as there are no mipmaps. On macOS an
 can be the memory of an `IOSurface`, such as a simulator's display or a `CVPixelBuffer`'s:
 `unsafe ui.surface_picture(surface, frame:)` keeps the surface, and the GPU draws it with
 nothing copied, each frame showing what its owner last wrote (`frame` is a count the program
-raises when it is a new frame, so that the window is drawn again). Android's `AHardwareBuffer`
-is not drawn this way yet. Screen readers are told of it as an image.
+raises when it is a new frame, so that the window is drawn again). On Android it takes an
+`AHardwareBuffer *` of red, green, blue and alpha with 8 bits each that the processor can read,
+and copies each new frame of it once to the GPU, as the frame is drawn: it may be written again
+when the next is shown. Screen readers are told of it as an image.
 
 A `Canvas` is a box its `paint` closure draws in, called with a `Painter` the size of the box,
 in logical pixels from its top left:
@@ -2068,7 +2070,8 @@ fn main(): Result<void> {
 | `device.target(width, height)` | A `Target`: an offscreen surface, RGBA with 8 bits a channel, in device pixels |
 | `device.upload(mut atlas, owner: 0)` | Sends a `font.Atlas` to the device: only its tiles written since the last time (`take_dirty()`), or all of it when its size or `generation` changed. One byte a pixel is the coverage atlas, four the colour atlas. Frames rendered after draw from it. Atlases that take turns on one device, such as each window's, give an `owner` each, so that one's tiles never go over another's; `device.release_atlases(owner)` lets one go |
 | `device.texture(width, height, pixels)`, `device.write(texture, pixels)`, `device.free(texture)` | A `Texture` of the device's own, such as a video's frame: each side 1 to 8192 pixels, at most `gpu.MAX_TEXTURES` (64) at once; `pixels` are premultiplied blue, green, red and alpha (`gpu.bgra(image)` gives them), written over it whole by `write`. `free` lets its slot go |
-| `unsafe device.surface_texture(surface)` | On Metal alone, a `Texture` over an `IOSurfaceRef`'s memory (32BGRA or 32RGBA), with nothing copied: each frame drawn shows what the surface holds then. The texture keeps the surface until `free` |
+| `unsafe device.surface_texture(surface)` | On Metal, a `Texture` over an `IOSurfaceRef`'s memory (32BGRA or 32RGBA), with nothing copied: each frame drawn shows what the surface holds then. The texture keeps the surface until `free`. On Android, a `Texture` with a copy of an `AHardwareBuffer`'s pixels, which `unsafe device.write_surface(texture, surface)` copies again |
+| `unsafe gpu.surface_size(surface)`, `surface_keep(surface)`, `surface_drop(surface)` | The width and height of such a surface, (0, 0) for one that cannot be drawn; and a reference to it, kept and let go |
 | `device.render(mut frame, target)` | Draws a frame (finishing it) and gives its `Stats`: `draws`, `primitives`, `culled`, `passes`, `blurs`, `layers`, `clips` |
 | `device.read(target)` | The target's pixels as an `Image`: RGBA, rows from the top, alpha premultiplied. On Vulkan a frame ends with its pixels copied out in the same submission, so this waits for nothing more |
 | `unsafe device.read_into(target, pixels, row_bytes, bgra: false)` | The same pixels written into memory the caller has: rows `row_bytes` apart, blue, green, red, alpha when `bgra` (as an X11 or Windows image of 32 bits a pixel) |
