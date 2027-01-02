@@ -1031,6 +1031,39 @@ fn main() {
 }
 ";
 
+/// Two fields, and how large the person reads.
+const ANDROID_MENU: &str = "@experimental import ui
+
+struct App implements ui.Component {
+    @state one: String = \"hello there\"
+    @state two: String = \"\"
+
+    fn view(self): ui.View<App> {
+        return Window(\"Notes\", on_system: (mut me, s) => print(\"reads {(s.text_scale * 100) as i64} still {s.reduce_motion}\")) {
+            Column(grow: 1, padding: 10, gap: 90, background: Hex(\"#ffffff\")) {
+                Column(height: 60) {}
+                TextField(self.one, label: \"One\", height: 60, on_change: (mut me, v) => me.first(v))
+                TextField(self.two, label: \"Two\", height: 60, on_change: (mut me, v) => me.second(v))
+            }
+        }
+    }
+
+    fn first(mut self, own v: String) {
+        print(\"one <{v}>\")
+        self.one = v
+    }
+
+    fn second(mut self, own v: String) {
+        print(\"two <{v}>\")
+        self.two = v
+    }
+}
+
+fn main() {
+    ui.run(App {})
+}
+";
+
 /// `uni build --app --target android`: an APK, checked with the Android SDK's own tools: its
 /// manifest, icons, assets and library, aligned and signed. §19/app-android
 #[test]
@@ -1636,6 +1669,102 @@ fn android_edit_on_a_device() {
     adb(&["shell", "input", "keyevent", "279"]);
     wait("two ", &|t| t.last() == Some(&word));
     keep("pasted");
+    for bad in ["ANR in dev.example.notes", "FATAL EXCEPTION", "ui: "] {
+        assert!(!all().contains(bad), "{}:\n{}", bad, all());
+    }
+    let _ = adb(&["uninstall", "dev.example.notes"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A finger held on a field's text brings Android's toolbar for editing, whose buttons select, cut
+/// and paste, and a program hears how large the person reads and whether what moves is to keep
+/// still. Only where `UNI_ANDROID_DEVICE=1`, as `android_app_on_a_device`.
+/// §19/app-android-editing
+#[test]
+fn android_menu_on_a_device() {
+    if std::env::var("UNI_ANDROID_DEVICE").map(|v| v != "1").unwrap_or(true) {
+        skipped!("no device (UNI_ANDROID_DEVICE=1 says adb has one)");
+        return;
+    }
+    let dir = scratch("android-menu");
+    android_project_of(&dir, ANDROID_MENU, "[]");
+    let adb = |args: &[&str]| {
+        let out = Command::new("adb").args(args).output().unwrap();
+        assert!(out.status.success(), "adb {:?}: {}{}", args, text(&out.stdout), text(&out.stderr));
+        text(&out.stdout)
+    };
+    let triple = if adb(&["shell", "getprop", "ro.product.cpu.abi"]).trim() == "x86_64" { "x86_64-linux-android" } else { "aarch64-linux-android" };
+    let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "notes", "--app", "--target", triple]).current_dir(&dir).env("ANDROID_USER_HOME", dir.join("android-home")).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let _ = Command::new("adb").args(["uninstall", "dev.example.notes"]).output();
+    adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
+    let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
+    let all = || adb(&["logcat", "-d", "-T", &since, "-v", "brief"]);
+    let wait = |what: &str| {
+        let started = std::time::Instant::now();
+        loop {
+            let log = adb(&["logcat", "-d", "-T", &since, "-v", "raw", "-s", "Notes:*"]);
+            if log.lines().any(|l| l.trim() == what) {
+                return;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(20), "the app did not say `{}`; it said:\n{}\nand the device:\n{}", what, log, all());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    };
+    let pause = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let density = adb(&["shell", "wm", "density"]).split_whitespace().last().unwrap().parse::<f64>().unwrap() / 160.0;
+    // A button of a page of Android's own, by its words: pressed where Android says that it is.
+    let press = |words: &str| {
+        let started = std::time::Instant::now();
+        loop {
+            let _ = Command::new("adb").args(["shell", "uiautomator", "dump", "/data/local/tmp/uni.xml"]).output();
+            let page = text(&Command::new("adb").args(["shell", "cat", "/data/local/tmp/uni.xml"]).output().unwrap().stdout);
+            let at = page.split("<node ").find(|n| n.to_lowercase().contains(&format!("text=\"{}\"", words.to_lowercase()))).and_then(|n| {
+                let b: Vec<i64> = n.split_once("bounds=\"")?.1.split_once('"')?.0.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
+                (b.len() == 4).then(|| ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2))
+            });
+            if let Some((x, y)) = at {
+                println!("{} is at {}, {}", words, x, y);
+                adb(&["shell", "input", "tap", &x.to_string(), &y.to_string()]);
+                return;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(30), "no `{}` to press in\n{}\nand the device:\n{}", words, page, all());
+            pause(500);
+        }
+    };
+    adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
+    wait("reads 100 still false");
+    pause(1500);
+    // The fields begin 24 + 10 + 60 + 90 and 150 more down.
+    let hold = |y: f64| {
+        let (x, y) = (format!("{}", (40.0 * density) as i64), format!("{}", (y * density) as i64));
+        adb(&["shell", "input", "swipe", &x, &y, &x, &y, "900"]);
+    };
+    hold(184.0 + 30.0);
+    press("Select all");
+    press("Cut");
+    wait("one <>");
+    hold(334.0 + 30.0);
+    press("Paste");
+    wait("two <hello there>");
+    if let Ok(to) = std::env::var("UNI_ANDROID_PICTURES") {
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(Path::new(&to).join("menu.png"), Command::new("adb").args(["exec-out", "screencap", "-p"]).output().unwrap().stdout).unwrap();
+    }
+
+    let set = |space: &str, name: &str, value: &str| {
+        adb(&["shell", "settings", "put", space, name, value]);
+    };
+    set("system", "font_scale", "1.3");
+    wait("reads 130 still false");
+    set("global", "animator_duration_scale", "0");
+    // Android tells an app of that one when it comes back.
+    adb(&["shell", "input", "keyevent", "KEYCODE_HOME"]);
+    pause(1500);
+    adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
+    wait("reads 130 still true");
+    set("system", "font_scale", "1.0");
+    set("global", "animator_duration_scale", "1");
     for bad in ["ANR in dev.example.notes", "FATAL EXCEPTION", "ui: "] {
         assert!(!all().contains(bad), "{}:\n{}", bad, all());
     }

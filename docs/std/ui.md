@@ -821,8 +821,12 @@ in a window says so in the app's log.
 - **Fonts.** Text is set in the system's: Roboto, then the faces Android finds for the characters it
   lacks, emoji among them.
 
-Not there yet: TalkBack, handles to select text with, the size of text set in the system's
-settings, notifications and opening files.
+- **Editing text** is as on iOS: handles at both ends of what is selected, and a caret that goes
+  with a finger held on it. Android's own toolbar has Cut, Copy, Paste and Select all.
+- **How large the person reads**, and that they asked Android for no animations, are in
+  `on_system`'s `text_scale` and `reduce_motion`.
+
+Not there yet: TalkBack, a loupe, notifications and opening files.
 
 ## On macOS
 
@@ -921,7 +925,7 @@ is blurred behind them. A theme set by a test (`set_theme`) wins over the choice
 A program that draws in colours of its own is told the system's settings by
 `Window(on_system:)`, which is given a `ui.System` (`dark`, `reduce_motion`,
 `reduce_transparency`, `increase_contrast`, `accent`, the accent colour the person chose, and
-`text_scale`, how much larger than usual they read, which an iPhone says) when the window opens and
+`text_scale`, how much larger than usual they read, which an iPhone and Android say) when the window opens and
 again whenever one of them changes:
 
 ```uni
