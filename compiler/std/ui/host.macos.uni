@@ -1215,12 +1215,22 @@ fn menu_item_at(rt: Runtime, menus: i64, path: str): Node? {
     return bar_item_at(rt.menu_bar, path)
 }
 
-/// The badge on the program's icon in the Dock, set when the view changed it.
+/// The badge on the program's icon in the Dock, set when the view changed it. macOS shows the badge
+/// of an application only once the user lets it post notifications, which has the badge among them: the
+/// first badge asks, as the first notification does, and is set again when they said yes.
 fn sync_badge(h: shared mut Host) {
     if h.rt.dock_badge == h.badge_shown {
         return
     }
     h.badge_shown = h.rt.dock_badge.copy()
+    if h.badge_shown.len > 0 && h.notices_allowed == NOTICES_UNASKED {
+        _ = ask_notices(h)
+    }
+    set_badge(h)
+}
+
+/// Tells AppKit the badge as it is.
+fn set_badge(h: shared mut Host) {
     unsafe {
         const tile = apple.NSApplication.sharedApplication().dockTile()
         if h.badge_shown.len == 0 {
@@ -1619,6 +1629,39 @@ fn open_notices(h: shared mut Host): apple.UNUserNotificationCenter? {
     }
 }
 
+/// Asks the user whether the program may post notifications and badge its icon; false for one
+/// that can't.
+fn ask_notices(h: shared mut Host): bool {
+    const center = open_notices(h) ?? return false
+    h.notice_answer = answer_block()
+    h.notices_allowed = NOTICES_ASKING
+    unsafe {
+        center.requestAuthorizationWithOptions_completionHandler(apple.UN_AUTHORIZATION_ALERT | apple.UN_AUTHORIZATION_SOUND | apple.UN_AUTHORIZATION_BADGE, h.notice_answer as *void)
+    }
+    return true
+}
+
+/// Takes the user's answer, once it is there. A badge set before it wasn't shown.
+fn hear_answer(h: shared mut Host) {
+    if h.notices_allowed != NOTICES_ASKING {
+        return
+    }
+    unsafe {
+        if !h.notice_answer.answered {
+            return
+        }
+        h.notices_allowed = if h.notice_answer.granted { NOTICES_ALLOWED } else { NOTICES_REFUSED }
+    }
+    if h.badge_shown.len == 0 {
+        return
+    }
+    if h.notices_allowed == NOTICES_ALLOWED {
+        set_badge(h)
+    } else {
+        eprint("ui: the user has not let this application post notifications (System Settings, Notifications); its badge is not shown")
+    }
+}
+
 /// Gives the window the clicks on notifications, and hands the notifications the view posted
 /// to the notification centre: the first time, once the user answered whether the program may
 /// post them. Those it may not are dropped, and the program says why once. Whether the view
@@ -1634,27 +1677,20 @@ fn sync_notices(h: shared mut Host): bool {
             rebuild(h, WHY_INPUT)
         }
     }
+    hear_answer(h)
     if h.notices_sent >= h.rt.notices.len {
         return built
     }
     if h.notices_allowed == NOTICES_UNASKED {
-        const center = open_notices(h) ?? return drop_notices(h, built, "notifications are posted by an application: build the program with `uni build --app`")
-        h.notice_answer = answer_block()
-        h.notices_allowed = NOTICES_ASKING
-        unsafe {
-            center.requestAuthorizationWithOptions_completionHandler(apple.UN_AUTHORIZATION_ALERT | apple.UN_AUTHORIZATION_SOUND | apple.UN_AUTHORIZATION_BADGE, h.notice_answer as *void)
-        }
+        _ = ask_notices(h)
+        hear_answer(h)
     }
     if h.notices_allowed == NOTICES_ASKING {
-        unsafe {
-            if !h.notice_answer.answered {
-                return built
-            }
-            h.notices_allowed = if h.notice_answer.granted { NOTICES_ALLOWED } else { NOTICES_REFUSED }
-        }
+        return built
     }
     if h.notices_allowed != NOTICES_ALLOWED {
-        return drop_notices(h, built, "the user has not let this application post notifications (System Settings, Notifications)")
+        // Without a centre it isn't the user who said no.
+        return drop_notices(h, built, if h.notice_center == None { "notifications are posted by an application: build the program with `uni build --app`" } else { "the user has not let this application post notifications (System Settings, Notifications)" })
     }
     const center = h.notice_center ?? return built
     unsafe {
