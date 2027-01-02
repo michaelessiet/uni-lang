@@ -962,19 +962,27 @@ fn reveal_focus(mut rt: Runtime): bool {
         return false
     }
     rt.reveal = false
-    const f = find(rt.tree, rt.focus) ?? return false
+    const path = rt.focus.copy()
+    const f = find(rt.tree, path) ?? return false
+    const frame = f.frame
+    return bring_into_view(mut rt, path, frame)
+}
+
+/// Each scroll view around the element at `path`, whose frame is `f`, scrolls as little as
+/// brings it into view. Whether any did.
+fn bring_into_view(mut rt: Runtime, path: str, f: Rect): bool {
     var around: List<(String, Rect)> = []
-    if !scrolls_to(rt.tree, rt.focus, true, mut around) {
+    if !scrolls_to(rt.tree, path, true, mut around) {
         return false
     }
     // The element itself, if it is a scroll view, is not scrolled to show itself.
-    if around.len > 0 && around[around.len - 1].0 == rt.focus {
+    if around.len > 0 && around[around.len - 1].0 == path {
         _ = around.pop()
     }
     var moved = false
     // With room for its focus ring and a little more: flush with the view's edge, its ring was
     // cut and it looked like the last thing there was.
-    var r = Rect { x: f.frame.x, y: f.frame.y - REVEAL_ROOM, width: f.frame.width, height: f.frame.height + REVEAL_ROOM * 2 }
+    var r = Rect { x: f.x, y: f.y - REVEAL_ROOM, width: f.width, height: f.height + REVEAL_ROOM * 2 }
     var k = around.len - 1
     while k >= 0 {
         const (sp, sf) = around[k]
