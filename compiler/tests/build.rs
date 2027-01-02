@@ -1137,6 +1137,66 @@ fn main() {
 }
 ";
 
+/// A page with one of everything that TalkBack tells apart, a list longer than it, and a dialog.
+const ANDROID_TALKBACK: &str = "@experimental import ui
+
+struct App implements ui.Component {
+    @state sound: bool = false
+    @state loud: f64 = 5
+    @state name: String = \"\"
+    @state asks: bool = false
+
+    fn view(self): ui.View<App> {
+        return Window(\"Notes\") {
+            Column(grow: 1, padding: 10, gap: 8, background: Hex(\"#ffffff\")) {
+                Text(\"Settings\", heading: 1)
+                Switch(self.sound, label: \"Sound\", on_toggle: (mut me) => me.toggled())
+                Slider(self.loud, min: 0, max: 10, step: 1, label: \"Loudness\", on_change: (mut me, v) => me.set(v))
+                TextField(self.name, label: \"Name\", placeholder: \"First and last\", on_change: (mut me, t) => me.typed(t))
+                Scroll(height: 120) {
+                    for k in 0..30 {
+                        Pressable(on_click: (mut me) => print(\"row {k}\"), height: 40) {
+                            Text(\"Row {k}\")
+                        }
+                    }
+                }
+                Button(\"Delete\", on_click: (mut me) => me.ask(true))
+            }
+            if self.asks {
+                Dialog(\"Delete it?\", on_dismiss: (mut me) => me.ask(false)) {
+                    Text(\"It is gone for good.\")
+                    Button(\"Keep\", on_click: (mut me) => me.ask(false))
+                }
+            }
+        }
+    }
+
+    fn toggled(mut self) {
+        self.sound = !self.sound
+        print(\"sound {self.sound}\")
+    }
+
+    fn set(mut self, v: f64) {
+        self.loud = v
+        print(\"loud {v}\")
+    }
+
+    fn typed(mut self, own t: String) {
+        print(\"name {t}\")
+        self.name = t
+    }
+
+    fn ask(mut self, on: bool) {
+        self.asks = on
+        print(\"asks {on}\")
+    }
+}
+
+fn main() {
+    ui.run(App {})
+}
+";
+
 /// Two fields, and how large the person reads.
 const ANDROID_MENU: &str = "@experimental import ui
 
@@ -2054,6 +2114,90 @@ fn android_edit_on_a_device() {
     }
     let _ = adb(&["uninstall", "dev.example.notes"]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a screen reader hears of a window on Android and can do in it, asked by another that listens
+/// as TalkBack does (tests/app/android/Reader.java). Only where `UNI_ANDROID_DEVICE=1`, as
+/// `android_app_on_a_device`. §19/app-android-talkback
+#[test]
+fn android_talkback_on_a_device() {
+    if std::env::var("UNI_ANDROID_DEVICE").map(|v| v != "1").unwrap_or(true) {
+        skipped!("no device (UNI_ANDROID_DEVICE=1 says adb has one)");
+        return;
+    }
+    let dir = scratch("android-talkback");
+    android_project_of(&dir, ANDROID_TALKBACK, "[]");
+    let adb = |args: &[&str]| {
+        let out = Command::new("adb").args(args).output().unwrap();
+        assert!(out.status.success(), "adb {:?}: {}{}", args, text(&out.stdout), text(&out.stderr));
+        text(&out.stdout)
+    };
+    let triple = if adb(&["shell", "getprop", "ro.product.cpu.abi"]).trim() == "x86_64" { "x86_64-linux-android" } else { "aarch64-linux-android" };
+    let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "notes", "--app", "--target", triple]).current_dir(&dir).env("ANDROID_USER_HOME", dir.join("android-home")).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let _ = Command::new("adb").args(["uninstall", "dev.example.notes"]).output();
+    adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
+    adb(&["push", root().join("compiler/tests/app/android/reader.dex").to_str().unwrap(), "/data/local/tmp/reader.dex"]);
+    let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
+    adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
+    let log = || adb(&["logcat", "-d", "-T", &since, "-v", "raw", "-s", "Notes:*"]);
+    let read = |steps: &[&str]| {
+        let quoted: Vec<String> = steps.iter().map(|s| format!("'{}'", s)).collect();
+        let out = Command::new("adb").args(["shell", &format!("CLASSPATH=/data/local/tmp/reader.dex app_process / Reader {} 2>&1", quoted.join(" "))]).output().unwrap();
+        let said = text(&out.stdout);
+        println!("{}", said);
+        assert!(said.lines().any(|l| l.trim() == "DONE"), "{:?} went wrong; the app said:\n{}\nand the device:\n{}", steps, log(), adb(&["logcat", "-d", "-T", &since, "-v", "brief"]));
+        said
+    };
+    let has = |tree: &str, lines: &[&str]| {
+        for want in lines {
+            assert!(tree.lines().any(|l| l.starts_with(&format!("| {}", want))), "no `{}` in:\n{}", want, tree);
+        }
+    };
+
+    // Everything there is, each as what it is; the row that is scrolled out of sight too.
+    let tree = read(&["wait=Settings", "tree"]);
+    has(
+        &tree,
+        &[
+            "TextView \"Settings\" heading",
+            "Switch \"Sound\" off presses",
+            "SeekBar \"Loudness, 5\"",
+            "EditText \"Name, First and last\" = \"\" presses",
+            "Button \"Row 0\" presses",
+            "Button \"Row 29\" presses",
+            "Button \"Delete\" presses",
+        ],
+    );
+
+    // Worked by what is asked of an element, not by touch.
+    let tree = read(&["press=Sound", "more=Loudness", "at=Row 20", "press=Row 20", "tree", "heard=TYPE_VIEW_ACCESSIBILITY_FOCUSED"]);
+    has(&tree, &["Switch \"Sound\" on", "SeekBar \"Loudness, 6\""]);
+    assert!(tree.lines().any(|l| l.starts_with("| Button \"Row 20\" presses here")), "TalkBack is not at the row it went to:\n{}", tree);
+    assert!(tree.lines().any(|l| l.starts_with("heard TYPE_VIEW_ACCESSIBILITY_FOCUSED")), "{}", tree);
+    for line in ["sound true", "loud 6", "row 20"] {
+        assert!(log().lines().any(|l| l.trim() == line), "the app did not say `{}`:\n{}", line, log());
+    }
+
+    // Where it is said to be is where a finger finds it.
+    let at = read(&["tap=Row 20"]);
+    let at: Vec<&str> = at.lines().find_map(|l| l.strip_prefix("at ")).unwrap().split_whitespace().collect();
+    let before = log().lines().filter(|l| l.trim() == "row 20").count();
+    adb(&["shell", "input", "tap", at[0], at[1]]);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(log().lines().filter(|l| l.trim() == "row 20").count(), before + 1, "a tap at {:?} missed the row:\n{}", at, log());
+
+    // A dialog is all there is while it is open.
+    let tree = read(&["press=Delete", "wait=Keep", "tree", "heard=TYPE_WINDOW_STATE_CHANGED"]);
+    has(&tree, &["TextView \"It is gone for good.\"", "Button \"Keep\" presses"]);
+    assert!(!tree.contains("\"Sound\""), "what the dialog covers is read:\n{}", tree);
+    assert!(tree.lines().any(|l| l.starts_with("heard TYPE_WINDOW_STATE_CHANGED") && l.contains("Delete it?")), "the dialog was not said:\n{}", tree);
+    has(&read(&["press=Keep", "wait=Sound", "tree"]), &["Button \"Delete\" presses"]);
+
+    // A field takes the focus, and what is typed there is read.
+    read(&["press=Name", "wait=Name"]);
+    adb(&["shell", "input", "text", "Ana"]);
+    has(&read(&["tree"]), &["EditText \"Name, First and last\" = \"Ana\" presses focused"]);
 }
 
 /// A finger held on a field's text brings Android's toolbar for editing, whose buttons select, cut

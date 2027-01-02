@@ -15,7 +15,8 @@ A pull request that a program could notice adds a line under "Unreleased".
   and can take the wheel and a trackpad's two fingers itself (`.on_wheel`), told where it is and
   whether Command is held: a board or a map that is moved and zoomed, made of ordinary views. A
   `ui.Pinch` says where its view is.
-- VoiceOver reads and works a `ui` window on an iPhone, and Xcode's UI tests find its elements.
+- VoiceOver reads and works a `ui` window on an iPhone, and TalkBack one on Android; Xcode's UI tests and
+  Android's find its elements.
   `Tester.spoken()` and `Tester.voice_over(label, do:)` test what it stops at.
 - `ui` knows how large the person reads on an iPhone (`System.text_scale`), and `Window(text_scale:)`
   sets every text of a window that much larger.

@@ -3291,6 +3291,9 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
 - `ui.surface_picture` of an `AHardwareBuffer` of red, green, blue and alpha
   that the processor can read shows its pixels, and shows them again with each
   new `frame`. <!--§19/app-android-surface-->
+- TalkBack reads and works such a window as VoiceOver does on iOS: what is in
+  it in order, what is scrolled out of sight too, a dialog alone while it is
+  open, and each element as what it is. <!--§19/app-android-talkback-->
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,
