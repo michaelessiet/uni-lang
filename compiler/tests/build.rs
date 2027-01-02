@@ -951,6 +951,84 @@ fn main(): Result<void> {
 }
 ";
 
+/// A program with a window: the top half is a button that changes colour each time, the bottom
+/// half red with a text field in its middle, and the window reaches the screen's edges. Tapped
+/// twice, it has something for Back to close.
+const ANDROID_WINDOW: &str = "@experimental import ui
+
+struct App implements ui.Component {
+    @state n: i64 = 0
+    @state name: String = \"\"
+
+    fn tapped(mut self) {
+        self.n += 1
+        print(\"tapped {self.n}\")
+    }
+
+    fn view(self): ui.View<App> {
+        const keys: List<ui.KeyBinding<App>> = if self.n == 2 { [Key(\"escape\", (mut me) => me.close())] } else { [] }
+        return Window(\"Notes\", safe_area: false, on_active: (mut me, on) => print(\"active {on}\")) {
+            Column(grow: 1, on_key: keys) {
+                Pressable(on_click: (mut me) => me.tapped(), label: \"Top\", grow: 1, background: if self.n % 2 == 0 { Hex(\"#0000ff\") } else { Hex(\"#00ff00\") })
+                Column(grow: 1, align: Center, justify: Center, background: Hex(\"#ff0000\")) {
+                    TextField(self.name, label: \"Name\", width: 200, on_change: (mut me, v) => me.typed(v))
+                }
+            }
+        }
+    }
+
+    fn close(mut self) {
+        self.n = 0
+        print(\"closed\")
+    }
+
+    fn typed(mut self, own v: String) {
+        print(\"name {v}\")
+        self.name = v
+    }
+}
+
+fn main() {
+    ui.run(App {})
+    print(\"the window closed\")
+}
+";
+
+/// A window with what a phone's hand and fonts do: a face and a character of a script the bundled
+/// fonts lack, a long list, and a password.
+const ANDROID_HANDS: &str = "@experimental import ui
+
+struct App implements ui.Component {
+    @state secret: String = \"\"
+
+    fn view(self): ui.View<App> {
+        return Window(\"Notes\", on_active: (mut me, on) => print(\"active {on}\")) {
+            Column(grow: 1, background: Hex(\"#ffffff\")) {
+                Row(height: 100, gap: 60, justify: Center, align: Center) {
+                    Text(\"\u{1f600}\", size: 64)
+                    Text(\"\u{6f22}\", size: 64, color: Hex(\"#000000\"))
+                }
+                Scroll(grow: 1) {
+                    for i in 0..200 {
+                        Pressable(on_click: (mut me) => print(\"row {i}\"), label: \"Row {i}\", height: 40, background: if i % 2 == 0 { Hex(\"#0000ff\") } else { Hex(\"#00ff00\") })
+                    }
+                }
+                TextField(self.secret, label: \"Secret\", kind: Password, on_change: (mut me, v) => me.typed(v))
+            }
+        }
+    }
+
+    fn typed(mut self, own v: String) {
+        print(\"secret of {v.len}\")
+        self.secret = v
+    }
+}
+
+fn main() {
+    ui.run(App {})
+}
+";
+
 /// `uni build --app --target android`: an APK, checked with the Android SDK's own tools: its
 /// manifest, icons, assets and library, aligned and signed. §19/app-android
 #[test]
@@ -1103,6 +1181,303 @@ fn android_app_on_a_device() {
     std::thread::sleep(std::time::Duration::from_secs(1));
     let pid = Command::new("adb").args(["shell", "pidof", "dev.example.notes"]).output().unwrap();
     assert!(text(&pid.stdout).trim().is_empty(), "the app is still running: {}", text(&pid.stdout));
+    let _ = adb(&["uninstall", "dev.example.notes"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A program's window on a device (std/native/ui_android.c, std/ui/host.android.uni): drawn to
+/// the screen's edges, answering taps, keys and the on-screen keyboard, drawn again turned on its
+/// side and after the app was away, and Back closing what is open before it leaves the app. The
+/// pictures of the screen are kept in `UNI_ANDROID_PICTURES` where that is set. Only where
+/// `UNI_ANDROID_DEVICE=1`, as `android_app_on_a_device`. §19/app-android-window
+#[test]
+fn android_window_on_a_device() {
+    if std::env::var("UNI_ANDROID_DEVICE").map(|v| v != "1").unwrap_or(true) {
+        skipped!("no device (UNI_ANDROID_DEVICE=1 says adb has one)");
+        return;
+    }
+    let dir = scratch("android-window");
+    android_project_of(&dir, ANDROID_WINDOW, "[]");
+    let adb = |args: &[&str]| {
+        let out = Command::new("adb").args(args).output().unwrap();
+        assert!(out.status.success(), "adb {:?}: {}{}", args, text(&out.stdout), text(&out.stderr));
+        text(&out.stdout)
+    };
+    let triple = if adb(&["shell", "getprop", "ro.product.cpu.abi"]).trim() == "x86_64" { "x86_64-linux-android" } else { "aarch64-linux-android" };
+    let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "notes", "--app", "--target", triple]).current_dir(&dir).env("ANDROID_USER_HOME", dir.join("android-home")).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let _ = Command::new("adb").args(["uninstall", "dev.example.notes"]).output();
+    adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
+    adb(&["shell", "settings", "put", "system", "accelerometer_rotation", "0"]);
+    adb(&["shell", "settings", "put", "system", "user_rotation", "0"]);
+    // The emulator counts as having a keyboard of its own.
+    adb(&["shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1"]);
+    adb(&["shell", "setprop", "debug.uni.env", "UNI_UI_TRACE=1"]);
+    let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
+    let all = || adb(&["logcat", "-d", "-T", &since, "-v", "brief"]);
+    let said = |what: &str| {
+        let started = std::time::Instant::now();
+        loop {
+            let log = adb(&["logcat", "-d", "-T", &since, "-v", "raw", "-s", "Notes:*"]);
+            if log.lines().any(|l| l.trim() == what) {
+                return;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(30), "the app did not say `{}`; it said:\n{}\nand the device:\n{}", what, log, all());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    };
+    // The screen as letters, for a failure's message: a cell for each 16th of its width.
+    let sketch = |w: usize, h: usize, pixels: &[u8]| {
+        let cell = (w.max(h) / 40).max(1);
+        let mut out = String::new();
+        for y in (cell / 2..h).step_by(cell) {
+            for x in (cell / 2..w).step_by(cell) {
+                let p = &pixels[(y * w + x) * 4..][..3];
+                let high = |v: u8| v > 127;
+                out.push(match (high(p[0]), high(p[1]), high(p[2])) {
+                    (false, false, false) => '.',
+                    (true, false, false) => 'r',
+                    (false, true, false) => 'g',
+                    (false, false, true) => 'b',
+                    (true, true, true) => 'W',
+                    _ => '+',
+                });
+            }
+            out.push('\n');
+        }
+        out
+    };
+    // The screen: its width, height, and the colour of a point of it, given in parts of both.
+    let screen = || {
+        let out = Command::new("adb").args(["exec-out", "screencap"]).output().unwrap().stdout;
+        let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().unwrap()) as usize;
+        let (w, h) = (word(0), word(4));
+        let start = out.len() - w * h * 4;
+        (w, h, out[start..].to_vec())
+    };
+    let keep = |name: &str| {
+        if let Ok(to) = std::env::var("UNI_ANDROID_PICTURES") {
+            std::fs::create_dir_all(&to).unwrap();
+            let png = Command::new("adb").args(["exec-out", "screencap", "-p"]).output().unwrap().stdout;
+            std::fs::write(Path::new(&to).join(format!("{}.png", name)), png).unwrap();
+        }
+    };
+    let shows = |name: &str, wide: bool, points: &[(f64, f64, [u8; 3])]| {
+        let started = std::time::Instant::now();
+        loop {
+            let (w, h, pixels) = screen();
+            let found: Vec<[u8; 3]> = points.iter().map(|(x, y, _)| ((h as f64 * y) as usize * w + (w as f64 * x) as usize) * 4).map(|at| [pixels[at], pixels[at + 1], pixels[at + 2]]).collect();
+            let near = |a: &[u8; 3], b: &[u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) < 12);
+            if (w > h) == wide && found.iter().zip(points).all(|(f, (_, _, want))| near(f, want)) {
+                keep(name);
+                println!("{}, {} by {}:\n{}", name, w, h, sketch(w, h, &pixels));
+                return (w, h);
+            }
+            if started.elapsed() > std::time::Duration::from_secs(30) {
+                keep(&format!("{}-wrong", name));
+                panic!("{}: the screen ({} by {}) has {:?} where {:?} was wanted:\n{}\nthe device said:\n{}", name, w, h, found, points, sketch(w, h, &pixels), all());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    };
+    const BLUE: [u8; 3] = [0, 0, 255];
+    const GREEN: [u8; 3] = [0, 255, 0];
+    const RED: [u8; 3] = [255, 0, 0];
+    adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
+
+    // Drawn, under the system's bars too: the corners are the window's.
+    let (w, h) = shows("upright", false, &[(0.5, 0.25, BLUE), (0.02, 0.1, BLUE), (0.02, 0.97, RED), (0.1, 0.6, RED)]);
+    let tap = |x: f64, y: f64, w: usize, h: usize| adb(&["shell", "input", "tap", &format!("{}", (w as f64 * x) as i64), &format!("{}", (h as f64 * y) as i64)]);
+    tap(0.5, 0.25, w, h);
+    said("tapped 1");
+    shows("tapped", false, &[(0.5, 0.25, GREEN), (0.1, 0.6, RED)]);
+
+    // On its side, laid out again for the new size.
+    adb(&["shell", "settings", "put", "system", "user_rotation", "1"]);
+    let (sw, sh) = shows("sideways", true, &[(0.5, 0.25, GREEN), (0.1, 0.9, RED)]);
+    tap(0.5, 0.25, sw, sh);
+    said("tapped 2");
+    shows("sideways-tapped", true, &[(0.5, 0.25, BLUE), (0.1, 0.9, RED)]);
+    adb(&["shell", "settings", "put", "system", "user_rotation", "0"]);
+    shows("upright-again", false, &[(0.5, 0.25, BLUE), (0.1, 0.6, RED)]);
+
+    // Away and back: the same program, in a window of its own again.
+    adb(&["shell", "input", "keyevent", "KEYCODE_HOME"]);
+    said("active false");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
+    shows("back", false, &[(0.5, 0.25, BLUE), (0.1, 0.6, RED)]);
+
+    // Back closes what Escape closes, and then leaves the app.
+    adb(&["shell", "input", "keyevent", "KEYCODE_BACK"]);
+    said("closed");
+    assert!(!adb(&["shell", "pidof", "dev.example.notes"]).trim().is_empty(), "Back left the app:\n{}", all());
+
+    // A tap in the field brings Android's keyboard, which talks to the window's own view for it.
+    tap(0.5, 0.75, w, h);
+    let started = std::time::Instant::now();
+    loop {
+        let keyboards = adb(&["shell", "dumpsys", "input_method"]);
+        if keyboards.contains("mInputShown=true") && keyboards.contains("dev.uni.ui.UniInput") {
+            break;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "the keyboard did not come up:\n{}\n{}", keyboards, all());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    // Keys as a keyboard of the phone's own sends them.
+    adb(&["shell", "input", "text", "Ada"]);
+    said("name Ada");
+    adb(&["shell", "input", "keyevent", "KEYCODE_DEL"]);
+    said("name Ad");
+    // A letter of the on-screen keyboard, whichever is there: what it edits is the field's text,
+    // after what the keys typed.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let (_, _, pixels) = screen();
+    println!("with the keyboard:\n{}", sketch(w, h, &pixels));
+    keep("keyboard");
+    tap(0.5, 0.78, w, h);
+    let started = std::time::Instant::now();
+    loop {
+        let log = adb(&["logcat", "-d", "-T", &since, "-v", "raw", "-s", "Notes:*"]);
+        if log.lines().any(|l| l.trim().strip_prefix("name Ad").is_some_and(|r| r.len() == 1 && r != "a")) {
+            break;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "the on-screen keyboard typed nothing:\n{}\n{}", log, all());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    keep("typed");
+
+    let system = all();
+    for bad in ["ANR in dev.example.notes", "FATAL EXCEPTION", "ui: "] {
+        assert!(!system.contains(bad), "{}:\n{}", bad, system);
+    }
+    let started = std::time::Instant::now();
+    while Command::new("adb").args(["shell", "pidof", "dev.example.notes"]).output().unwrap().stdout.iter().any(|b| b.is_ascii_digit()) {
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "the app is still running after Back:\n{}", all());
+        adb(&["shell", "input", "keyevent", "KEYCODE_BACK"]);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    let _ = adb(&["uninstall", "dev.example.notes"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A flick scrolls on after the finger has left, the system's fonts draw what the bundled ones
+/// lack, emoji in their colours, and a password is typed on the on-screen keyboard, with the window's
+/// content kept above it. Only where `UNI_ANDROID_DEVICE=1`, as `android_app_on_a_device`.
+/// §19/app-android-hands
+#[test]
+fn android_hands_on_a_device() {
+    if std::env::var("UNI_ANDROID_DEVICE").map(|v| v != "1").unwrap_or(true) {
+        skipped!("no device (UNI_ANDROID_DEVICE=1 says adb has one)");
+        return;
+    }
+    let dir = scratch("android-hands");
+    android_project_of(&dir, ANDROID_HANDS, "[]");
+    let adb = |args: &[&str]| {
+        let out = Command::new("adb").args(args).output().unwrap();
+        assert!(out.status.success(), "adb {:?}: {}{}", args, text(&out.stdout), text(&out.stderr));
+        text(&out.stdout)
+    };
+    let triple = if adb(&["shell", "getprop", "ro.product.cpu.abi"]).trim() == "x86_64" { "x86_64-linux-android" } else { "aarch64-linux-android" };
+    let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "notes", "--app", "--target", triple]).current_dir(&dir).env("ANDROID_USER_HOME", dir.join("android-home")).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let _ = Command::new("adb").args(["uninstall", "dev.example.notes"]).output();
+    adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
+    adb(&["shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1"]);
+    let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
+    let all = || adb(&["logcat", "-d", "-T", &since, "-v", "brief"]);
+    // What the app said that starts with `what`, once there are more than `had` of them: the last.
+    let said = |what: &str, had: usize| {
+        let started = std::time::Instant::now();
+        loop {
+            let log = adb(&["logcat", "-d", "-T", &since, "-v", "raw", "-s", "Notes:*"]);
+            let found: Vec<String> = log.lines().filter_map(|l| l.trim().strip_prefix(what).map(|r| r.trim().to_string())).collect();
+            if found.len() > had {
+                return (found.len(), found.last().unwrap().clone());
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(30), "the app did not say `{}` again; it said:\n{}\nand the device:\n{}", what, log, all());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    };
+    let screen = || {
+        let out = Command::new("adb").args(["exec-out", "screencap"]).output().unwrap().stdout;
+        let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().unwrap()) as usize;
+        let (w, h) = (word(0), word(4));
+        let start = out.len() - w * h * 4;
+        (w, h, out[start..].to_vec())
+    };
+    adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
+
+    // How many pixels of a part of the top are a smiling face's yellow, and how many dark.
+    let count = |(w, h, pixels): &(usize, usize, Vec<u8>), from: f64, to: f64, is: fn(&[u8]) -> bool| {
+        let mut n = 0;
+        for y in h / 20..h / 5 {
+            for x in (*w as f64 * from) as usize..(*w as f64 * to) as usize {
+                if is(&pixels[(y * w + x) * 4..][..3]) {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let started = std::time::Instant::now();
+    let (w, h) = loop {
+        let s = screen();
+        let yellow = count(&s, 0.0, 0.5, |p| p[0] > 200 && p[1] > 140 && p[2] < 120);
+        let dark = count(&s, 0.5, 1.0, |p| p[0] < 100 && p[1] < 100 && p[2] < 100);
+        if yellow > 300 && dark > 200 {
+            println!("a face of {} yellow pixels and a character of {} dark ones, on {} by {}", yellow, dark, s.0, s.1);
+            break (s.0, s.1);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "the face has {} yellow pixels and the character {} dark ones:\n{}", yellow, dark, all());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    let at = |x: f64, y: f64| [format!("{}", (w as f64 * x) as i64), format!("{}", (h as f64 * y) as i64)];
+    let tap = |x: f64, y: f64| {
+        let [x, y] = at(x, y);
+        adb(&["shell", "input", "tap", &x, &y]);
+    };
+    if let Ok(to) = std::env::var("UNI_ANDROID_PICTURES") {
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(Path::new(&to).join("fonts.png"), Command::new("adb").args(["exec-out", "screencap", "-p"]).output().unwrap().stdout).unwrap();
+    }
+
+    // A flick: the finger goes a quarter of the screen up, and the rows go on without it.
+    tap(0.5, 0.5);
+    let (had, row) = said("row ", 0);
+    let first: i64 = row.parse().unwrap();
+    let ([x, from], [_, to]) = (at(0.5, 0.65), at(0.5, 0.4));
+    adb(&["shell", "input", "swipe", &x, &from, &x, &to, "80"]);
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    tap(0.5, 0.5);
+    let (_, row) = said("row ", had);
+    let moved = row.parse::<i64>().unwrap() - first;
+    let density: f64 = adb(&["shell", "wm", "density"]).split_whitespace().last().unwrap().parse::<f64>().unwrap() / 160.0;
+    let finger = (h as f64 * 0.25 / density / 40.0).ceil() as i64;
+    println!("a flick of {} rows moved {}", finger, moved);
+    assert!(moved > finger + 2, "a flick of {} rows moved only {}:\n{}", finger, moved, all());
+
+    // The password's field is at the bottom: the keyboard would cover it if it stayed there.
+    tap(0.5, 0.97);
+    let started = std::time::Instant::now();
+    while !adb(&["shell", "dumpsys", "input_method"]).contains("mInputShown=true") {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "the keyboard did not come up:\n{}", all());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    tap(0.5, 0.78);
+    let (n, _) = said("secret of ", 0);
+    tap(0.5, 0.78);
+    let (_, len) = said("secret of ", n);
+    assert_eq!(len, "2", "{}", all());
+    // Rows are drawn to where the field is now, just over the keyboard; the field is white.
+    let (_, _, pixels) = screen();
+    let line: String = (0..40).map(|i| &pixels[((h * i / 40 + h / 80) * w + w / 2) * 4..][..3]).map(|p| if p[0] > 200 && p[1] > 200 { 'W' } else if p[2] > 200 { 'b' } else if p[1] > 200 { 'g' } else { '.' }).collect();
+    println!("down the middle with the keyboard: {}", line);
+    assert!(!line[27..].contains('b') && !line[27..].contains('g') && line[8..20].contains('b'), "the rows go under the keyboard: {}", line);
+    for bad in ["ANR in dev.example.notes", "FATAL EXCEPTION", "ui: "] {
+        assert!(!all().contains(bad), "{}:\n{}", bad, all());
+    }
     let _ = adb(&["uninstall", "dev.example.notes"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

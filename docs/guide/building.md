@@ -160,8 +160,7 @@ A `--static` build runs on Linux too, natively for x86_64 and under `qemu-aarch6
 aarch64, which is how the tests run it. Give qemu a phone's processor, `qemu-aarch64 -cpu
 cortex-a76 ./app`: with its default, which has every newer instruction, Android's C library
 chooses ones qemu emulates slowly. `uni build --app --target android` puts a program in an
-APK, with an icon, that a phone installs ([Android apps](#android-apps)); a window drawn with
-Vulkan comes next (docs/proposals/platforms.md). Android does not let programs load its own OpenSSL and SQLite,
+APK, with an icon, that a phone installs ([Android apps](#android-apps)). Android does not let programs load its own OpenSSL and SQLite,
 so TLS (`net`, `http` over https) and `sqlite` do not work there yet; zlib does.
 
 ### iOS
@@ -492,9 +491,13 @@ app while the program is still running, and sends the program `SIGTERM`, as clos
 does: a program that listens for `signal.Terminate` can finish what it is doing first, and
 one that does not ends there. The app goes on running when the screen turns or a setting such
 as the font size or dark mode changes.
-The app shows a black window meanwhile, and answers touch so that Android does not find it
-not responding: drawing in the window, and touch the program can read, come with the `ui` layer
-(docs/proposals/platforms.md).
+
+A program with [`ui`](../std/ui.md#on-android) draws in the app's window and hears its touches and
+keys; Back is then its own, and leaves the app when nothing in it takes it. Any other program's
+app shows a black window while it runs, and answers touch so that Android does not find it not
+responding. An app has no environment of a shell's: `adb shell setprop debug.uni.env
+UNI_UI_TRACE=1,UNI_UI_FPS=1` gives variables to the next Uni app opened, until the phone restarts
+or it is set to an empty text again.
 
 | In the APK | Holds |
 |---|---|

@@ -31,6 +31,11 @@ A pull request that a program could notice adds a line under "Unreleased".
   that keeps its last part whole; `text.Options` has `keep_end` for it.
 - A `ui` view keeps the focus out of itself with `.focus_disabled(on)`, as a page behind a drawer should:
   the keyboard of a phone goes.
+- `ui.run` opens a window on Android, in an app made with `uni build --app --target android`: drawn
+  with Vulkan at the display's refresh, with touch, the screen's edges, turning the phone, Back, Android's
+  keyboards, the clipboard and the system's fonts ([On Android](docs/std/ui.md#on-android)).
+- `gpu.Device.window_surface` presents frames in a window of X11, Wayland or Android through
+  Vulkan's swapchain, with two frames in flight.
 
 ### Changed
 
