@@ -958,6 +958,40 @@ fn main() {
 }
 ";
 
+/// Two fields at the window's top and, under them, a place that two fingers pinch.
+const ANDROID_EDIT: &str = "@experimental import ui
+
+struct App implements ui.Component {
+    @state one: String = \"\"
+    @state two: String = \"\"
+
+    fn view(self): ui.View<App> {
+        return Window(\"Notes\", on_active: (mut me, on) => print(\"active {on}\")) {
+            Column(grow: 1, padding: 10, gap: 10, background: Hex(\"#ffffff\")) {
+                TextField(self.one, label: \"One\", height: 60, on_change: (mut me, v) => me.first(v))
+                TextField(self.two, label: \"Two\", height: 60, on_change: (mut me, v) => me.second(v))
+                Column(grow: 1, background: Hex(\"#0000ff\")) {
+                }.on_pinch((mut me, p) => print(\"pinch {p.phase} {(p.scale * 100) as i64}\"))
+            }
+        }
+    }
+
+    fn first(mut self, own v: String) {
+        print(\"one <{v}>\")
+        self.one = v
+    }
+
+    fn second(mut self, own v: String) {
+        print(\"two <{v}>\")
+        self.two = v
+    }
+}
+
+fn main() {
+    ui.run(App {})
+}
+";
+
 /// `uni build --app --target android`: an APK, checked with the Android SDK's own tools: its
 /// manifest, icons, assets and library, aligned and signed. §19/app-android
 #[test]
@@ -1404,6 +1438,151 @@ fn android_hands_on_a_device() {
     let line: String = (0..40).map(|i| &pixels[((h * i / 40 + h / 80) * w + w / 2) * 4..][..3]).map(|p| if p[0] > 200 && p[1] > 200 { 'W' } else if p[2] > 200 { 'b' } else if p[1] > 200 { 'g' } else { '.' }).collect();
     println!("down the middle with the keyboard: {}", line);
     assert!(!line[27..].contains('b') && !line[27..].contains('g') && line[8..20].contains('b'), "the rows go under the keyboard: {}", line);
+    for bad in ["ANR in dev.example.notes", "FATAL EXCEPTION", "ui: "] {
+        assert!(!all().contains(bad), "{}:\n{}", bad, all());
+    }
+    let _ = adb(&["uninstall", "dev.example.notes"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two fingers pinch, the on-screen keyboard's letters are composed and a word it suggests takes
+/// their place, and what is cut or copied in one field is pasted in another. Only where
+/// `UNI_ANDROID_DEVICE=1`, as `android_app_on_a_device`. §19/app-android-hands
+#[test]
+fn android_edit_on_a_device() {
+    if std::env::var("UNI_ANDROID_DEVICE").map(|v| v != "1").unwrap_or(true) {
+        skipped!("no device (UNI_ANDROID_DEVICE=1 says adb has one)");
+        return;
+    }
+    let dir = scratch("android-edit");
+    android_project_of(&dir, ANDROID_EDIT, "[]");
+    let adb = |args: &[&str]| {
+        let out = Command::new("adb").args(args).output().unwrap();
+        assert!(out.status.success(), "adb {:?}: {}{}", args, text(&out.stdout), text(&out.stderr));
+        text(&out.stdout)
+    };
+    let triple = if adb(&["shell", "getprop", "ro.product.cpu.abi"]).trim() == "x86_64" { "x86_64-linux-android" } else { "aarch64-linux-android" };
+    let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "notes", "--app", "--target", triple]).current_dir(&dir).env("ANDROID_USER_HOME", dir.join("android-home")).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let _ = Command::new("adb").args(["uninstall", "dev.example.notes"]).output();
+    adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
+    adb(&["shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1"]);
+    let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
+    let all = || adb(&["logcat", "-d", "-T", &since, "-v", "brief"]);
+    // What the app said that starts with `what`, in order.
+    let told = |what: &str| -> Vec<String> { adb(&["logcat", "-d", "-T", &since, "-v", "raw", "-s", "Notes:*"]).lines().filter_map(|l| l.trim().strip_prefix(what).map(|r| r.trim().to_string())).collect() };
+    let wait = |what: &str, is: &dyn Fn(&[String]) -> bool| {
+        let started = std::time::Instant::now();
+        loop {
+            let t = told(what);
+            if is(&t) {
+                return t;
+            }
+            assert!(started.elapsed() < std::time::Duration::from_secs(20), "the app said of `{}` only {:?}:\n{}", what, t, all());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    };
+    let pause = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
+    // A script for Android's monkey, whose events have two fingers or keys held with others.
+    let script = |lines: &str| {
+        let at = dir.join("script.txt");
+        std::fs::write(&at, format!("type= raw events\ncount= 1\nspeed= 1.0\nstart data >>\n{}\n", lines)).unwrap();
+        adb(&["push", at.to_str().unwrap(), "/data/local/tmp/uni.txt"]);
+        adb(&["shell", "monkey", "-p", "dev.example.notes", "-f", "/data/local/tmp/uni.txt", "1"])
+    };
+    adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
+    wait("active ", &|t| t.last().is_some_and(|l| l == "true"));
+    pause(2000);
+    let density = adb(&["shell", "wm", "density"]).split_whitespace().last().unwrap().parse::<f64>().unwrap() / 160.0;
+    let size = adb(&["shell", "wm", "size"]);
+    let (w, h) = size.split_whitespace().last().unwrap().split_once('x').map(|(w, h)| (w.parse::<f64>().unwrap(), h.parse::<f64>().unwrap())).unwrap();
+    let tap = |x: f64, y: f64| {
+        adb(&["shell", "input", "tap", &format!("{}", x as i64), &format!("{}", y as i64)]);
+    };
+    let keep = |name: &str| {
+        if let Ok(to) = std::env::var("UNI_ANDROID_PICTURES") {
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::write(Path::new(&to).join(format!("{}.png", name)), Command::new("adb").args(["exec-out", "screencap", "-p"]).output().unwrap().stdout).unwrap();
+        }
+    };
+
+    // Two fingers that start a tenth of the height apart and end three tenths apart.
+    script(&format!("PinchZoom({x},{},{x},{},{x},{},{x},{},12)", h * 0.55, h * 0.45, h * 0.65, h * 0.75, x = w / 2.0));
+    let pinched = wait("pinch ", &|t| t.last().is_some_and(|l| l.starts_with("Ended")));
+    println!("pinched: {}", pinched.join(", "));
+    let scale: f64 = pinched.last().unwrap().split_once(' ').unwrap().1.parse().unwrap();
+    assert!(pinched[0].starts_with("Began") && (200.0..=310.0).contains(&scale), "{:?}", pinched);
+
+    // The on-screen keyboard: its rows are found by tapping down a column of it, `t` in the
+    // first row and `g` in the second, as the image's keyboard has no fixed height.
+    let (one, two) = ((24.0 + 40.0) * density, (24.0 + 110.0) * density);
+    tap(w / 2.0, one);
+    let started = std::time::Instant::now();
+    while !adb(&["shell", "dumpsys", "input_method"]).contains("mInputShown=true") {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "the keyboard did not come up:\n{}", all());
+        pause(500);
+    }
+    pause(2000);
+    keep("suggestions-before");
+    let mut rows: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+    let mut y = h * 0.66;
+    while y < h * 0.9 {
+        let had = told("one ").len();
+        tap(w * 0.45, y);
+        pause(700);
+        let t = told("one ");
+        let typed = t.last().filter(|_| t.len() > had).map(|l| l.trim_end_matches('>').to_lowercase()).unwrap_or_default();
+        println!("a tap at {:.3} of the height: {:?}", y / h, typed);
+        if typed.ends_with('t') {
+            rows[0].push(y);
+        } else if typed.ends_with('g') {
+            rows[1].push(y);
+        } else if !rows[1].is_empty() {
+            break;
+        }
+        y += 8.0 * density;
+    }
+    assert!(!rows[0].is_empty() && !rows[1].is_empty(), "no letters were found on the keyboard:\n{}", all());
+    let middle = |r: &[f64]| (r[0] + r[r.len() - 1]) / 2.0;
+    let (first, second) = (middle(&rows[0]), middle(&rows[1]));
+
+    // All of it is selected and cut, with Ctrl held as on a keyboard of the phone's own.
+    let held = |code: i64| format!("DispatchKey(0,0,0,{},0,4096,-1,0)\nDispatchKey(0,0,1,{},0,4096,-1,0)", code, code);
+    script(&held(29));
+    pause(500);
+    let found = wait("one ", &|t| !t.is_empty()).last().unwrap().clone();
+    adb(&["shell", "input", "keyevent", "277"]);
+    wait("one ", &|t| t.last().is_some_and(|l| l == "<>"));
+    tap(w / 2.0, two);
+    pause(1000);
+    adb(&["shell", "input", "keyevent", "279"]);
+    wait("two ", &|t| t.last() == Some(&found));
+
+    // Two letters, and the middle one of the words the keyboard suggests for them.
+    tap(w / 2.0, one);
+    pause(1500);
+    tap(w * 0.45, first);
+    pause(700);
+    tap(w * 0.6, second);
+    wait("one ", &|t| t.last().is_some_and(|l| l.to_lowercase() == "<th>"));
+    pause(1500);
+    keep("suggestions");
+    tap(w / 2.0, first - (second - first) * 1.1);
+    let word = wait("one ", &|t| t.last().is_some_and(|l| l.len() > 4 && l.to_lowercase().starts_with("<th"))).last().unwrap().clone();
+    println!("the keyboard's word for th: {}", word);
+
+    // Copied, and pasted after what is in the other field.
+    script(&held(29));
+    pause(500);
+    adb(&["shell", "input", "keyevent", "278"]);
+    pause(500);
+    tap(w / 2.0, two);
+    pause(1000);
+    script(&held(29));
+    pause(500);
+    adb(&["shell", "input", "keyevent", "279"]);
+    wait("two ", &|t| t.last() == Some(&word));
+    keep("pasted");
     for bad in ["ANR in dev.example.notes", "FATAL EXCEPTION", "ui: "] {
         assert!(!all().contains(bad), "{}:\n{}", bad, all());
     }
