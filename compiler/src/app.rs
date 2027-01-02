@@ -25,6 +25,7 @@
 //! [app.ios]
 //! team = "AB12CD34EF"                 # the Apple team that signs it for a phone (`provision.rs`)
 //! info = { NSCameraUsageDescription = "…" }       # more Info.plist keys
+//! privacy = "PrivacyInfo.xcprivacy"  # the app's privacy manifest, which the App Store asks for
 //! ```
 //!
 //! The bundle holds `Contents/Info.plist`, `Contents/PkgInfo`, the executable in
@@ -67,6 +68,9 @@ pub struct Ios {
     /// More keys for `Info.plist`, such as why the app wants the camera: iOS ends an app that
     /// asks for it, or for Face ID, without them.
     pub info: Vec<(String, Value)>,
+    /// The app's privacy manifest: what it collects, and why it uses the calls Apple asks a
+    /// reason for. It goes in the bundle as `PrivacyInfo.xcprivacy`.
+    pub privacy: Option<PathBuf>,
 }
 
 /// The `[app.android]` table (`src/apk.rs`).
@@ -133,6 +137,7 @@ const IOS_PLIST_KEYS: &[&str] = &[
     "CFBundleDevelopmentRegion",
     "CFBundleDisplayName",
     "CFBundleExecutable",
+    "CFBundleIconName",
     "CFBundleIcons",
     "CFBundleIcons~ipad",
     "CFBundleIdentifier",
@@ -240,7 +245,7 @@ pub fn read(root: &Path, stem: &str, platform: &str) -> Result<App, String> {
     let table_of = |name: &str| doc.as_ref().and_then(|d| d.table(&format!("app.{}", name))).filter(|_| platform == name);
     let mac = read_mac(root, &path, table_of("macos"))?;
     let android = read_android(root, &path, table_of("android"))?;
-    let ios = read_ios(&path, table_of("ios"))?;
+    let ios = read_ios(root, &path, table_of("ios"))?;
     Ok(App { name, id, id_given, version, icon, args, mac, android, ios })
 }
 
@@ -409,7 +414,7 @@ fn read_android(root: &Path, path: &Path, table: Option<&std::collections::BTree
     Ok(android)
 }
 
-fn read_ios(path: &Path, table: Option<&std::collections::BTreeMap<String, Value>>) -> Result<Ios, String> {
+fn read_ios(root: &Path, path: &Path, table: Option<&std::collections::BTreeMap<String, Value>>) -> Result<Ios, String> {
     let mut ios = Ios::default();
     let Some(table) = table else { return Ok(ios) };
     let at = |e: String| format!("{}: [app.ios]: {}", path.display(), e);
@@ -427,8 +432,16 @@ fn read_ios(path: &Path, table: Option<&std::collections::BTreeMap<String, Value
                 }
             }
             ("info", _) => return Err(at("`info` is a table of Info.plist keys, as in { NSCameraUsageDescription = \"…\" }".into())),
+            ("privacy", Value::Str(s)) => {
+                let p = root.join(s);
+                let text = std::fs::read_to_string(&p).map_err(|e| at(format!("the privacy manifest {}: {}", p.display(), e)))?;
+                if !text.contains("<plist") || !text.contains("</plist>") {
+                    return Err(at(format!("the privacy manifest {} is not a property list, as Xcode's \"App Privacy\" file is", p.display())));
+                }
+                ios.privacy = Some(p);
+            }
             ("team", _) => return Err(at("`team` is an Apple team id, ten capital letters and digits, as in \"AB12CD34EF\" (Xcode's Settings, Accounts, shows yours)".into())),
-            _ => return Err(at(format!("unknown setting `{}`; it takes team and info", key))),
+            _ => return Err(at(format!("unknown setting `{}`; it takes team, info and privacy", key))),
         }
     }
     Ok(ios)
@@ -551,7 +564,7 @@ pub fn ios_simulated_entitlements(id: &str) -> String {
 /// configuration, and `CADisableMinimumFrameDurationOnPhone` lets an iPhone with ProMotion
 /// draw it at 120 frames a second rather than 60, as the host's display link asks while
 /// something moves.
-pub fn ios_info_plist(app: &App, simulator: bool, with_icon: bool) -> String {
+pub fn ios_info_plist(app: &App, simulator: bool, icon: IosIcon) -> String {
     let scenes = "<dict>\n\t\t<key>UIApplicationSupportsMultipleScenes</key>\n\t\t<false/>\n\t\t<key>UISceneConfigurations</key>\n\t\t<dict>\n\t\t\t<key>UIWindowSceneSessionRoleApplication</key>\n\t\t\t<array>\n\t\t\t\t<dict>\n\t\t\t\t\t<key>UISceneConfigurationName</key>\n\t\t\t\t\t<string>Default</string>\n\t\t\t\t</dict>\n\t\t\t</array>\n\t\t</dict>\n\t</dict>";
     let mut entries: Vec<(&str, String)> = vec![
         ("CADisableMinimumFrameDurationOnPhone", "<true/>".into()),
@@ -572,8 +585,13 @@ pub fn ios_info_plist(app: &App, simulator: bool, with_icon: bool) -> String {
         ("UILaunchScreen", "<dict/>".into()),
         ("UISupportedInterfaceOrientations", "<array>\n\t\t<string>UIInterfaceOrientationPortrait</string>\n\t\t<string>UIInterfaceOrientationLandscapeLeft</string>\n\t\t<string>UIInterfaceOrientationLandscapeRight</string>\n\t</array>".into()),
     ];
-    if with_icon {
-        let icons = |names: &str| format!("<dict>\n\t\t<key>CFBundlePrimaryIcon</key>\n\t\t<dict>\n\t\t\t<key>CFBundleIconFiles</key>\n\t\t\t<array>{}</array>\n\t\t</dict>\n\t</dict>", names);
+    if icon != IosIcon::None {
+        if icon == IosIcon::Catalogue {
+            entries.push(("CFBundleIconName", format!("<string>{}</string>", ICON_NAME)));
+        }
+        // The files by their names for iOS itself, and the name in the catalogue for the App Store.
+        let named = if icon == IosIcon::Catalogue { format!("\n\t\t\t<key>CFBundleIconName</key>\n\t\t\t<string>{}</string>", ICON_NAME) } else { String::new() };
+        let icons = |names: &str| format!("<dict>\n\t\t<key>CFBundlePrimaryIcon</key>\n\t\t<dict>\n\t\t\t<key>CFBundleIconFiles</key>\n\t\t\t<array>{}</array>{}\n\t\t</dict>\n\t</dict>", names, named);
         entries.push(("CFBundleIcons", icons("<string>AppIcon60x60</string>")));
         entries.push(("CFBundleIcons~ipad", icons("<string>AppIcon60x60</string><string>AppIcon76x76</string><string>AppIcon83.5x83.5</string>")));
     }
@@ -590,6 +608,19 @@ pub fn ios_info_plist(app: &App, simulator: bool, with_icon: bool) -> String {
     s
 }
 
+/// How an iOS app holds its icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IosIcon {
+    None,
+    /// As files beside the executable, which is all iOS needs.
+    Files,
+    /// In an asset catalogue too, which the App Store asks for.
+    Catalogue,
+}
+
+/// The icon's name in the asset catalogue.
+const ICON_NAME: &str = "AppIcon";
+
 /// An iOS app's icon as files beside the executable, each its name and its size in pixels: the
 /// Home Screen's on an iPhone, at two and three pixels a point, and on an iPad and an iPad Pro.
 /// UIKit finds them by the names `ios_info_plist` gives (`CFBundleIconFiles`), with the scale and
@@ -599,14 +630,72 @@ pub const IOS_ICONS: &[(&str, u32)] = &[("AppIcon60x60@2x.png", 120), ("AppIcon6
 /// The files of an iOS app's icon, if it has one: each its name in the bundle and its PNG. The
 /// image is square, at least as large as the largest of them.
 pub fn ios_icon(app: &App) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
-    let Some(path) = &app.icon else { return Ok(vec![]) };
+    let Some(img) = ios_icon_image(app)? else { return Ok(vec![]) };
+    Ok(IOS_ICONS.iter().map(|&(name, size)| (name, crate::png::encode_opaque(&crate::png::resize(&img, size, size)))).collect())
+}
+
+/// The image of an iOS app's icon.
+fn ios_icon_image(app: &App) -> Result<Option<crate::png::Image>, String> {
+    let Some(path) = &app.icon else { return Ok(None) };
     let png = std::fs::read(path).map_err(|e| format!("cannot read the icon {}: {}", path.display(), e))?;
     let img = crate::png::decode(&png).map_err(|e| format!("the icon {}: {}", path.display(), e))?;
     let least = IOS_ICONS.iter().map(|i| i.1).max().unwrap_or(0);
     if img.width != img.height || img.width < least {
         return Err(format!("the icon {}: it is {} by {} pixels; an iOS app's icon is square, at least {} by {}, best 1024 by 1024", path.display(), img.width, img.height, least, least));
     }
-    Ok(IOS_ICONS.iter().map(|&(name, size)| (name, if size == img.width { png.clone() } else { crate::png::encode(&crate::png::resize(&img, size, size)) })).collect())
+    Ok(Some(img))
+}
+
+/// The asset catalogue (`Assets.car`) of an iOS app's icon, made by Xcode's `actool`, or none
+/// without an icon. An upload to the App Store is refused without one. It is the same for the
+/// simulator and a phone, and kept in the build cache under the image's own hash.
+pub fn ios_catalogue(app: &App) -> Result<Option<Vec<u8>>, String> {
+    let Some(img) = ios_icon_image(app)? else { return Ok(None) };
+    let icon = crate::png::encode_opaque(&if img.width == 1024 { img } else { crate::png::resize(&img, 1024, 1024) });
+    let text: String = icon.iter().map(|b| *b as char).collect();
+    let kept = crate::cache::dir().join("ios-icons").join(format!("{}.car", crate::cache::hash(&["1", crate::toolchain::IOS_VERSION, &text])));
+    if crate::cache::enabled() {
+        if let Ok(car) = std::fs::read(&kept) {
+            return Ok(Some(car));
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("uni-ios-icon-{}-{}", std::process::id(), crate::cache::hash(&[&text])));
+    let made = actool(&dir, &icon);
+    let _ = std::fs::remove_dir_all(&dir);
+    let car = made?;
+    if crate::cache::enabled() {
+        // Under another name first: a build beside this one reads all of it or none.
+        let part = kept.with_extension(format!("tmp{}", std::process::id()));
+        let _ = std::fs::create_dir_all(kept.parent().unwrap_or(Path::new("."))).and_then(|_| std::fs::write(&part, &car)).and_then(|_| std::fs::rename(&part, &kept));
+    }
+    Ok(Some(car))
+}
+
+/// Compiles a catalogue of one icon in `dir`, and reads it.
+fn actool(dir: &Path, icon: &[u8]) -> Result<Vec<u8>, String> {
+    let assets = dir.join("Assets.xcassets");
+    let set = assets.join(format!("{}.appiconset", ICON_NAME));
+    let out = dir.join("out");
+    let info = "\"info\":{\"author\":\"xcode\",\"version\":1}";
+    let wrote = std::fs::create_dir_all(&set)
+        .and_then(|_| std::fs::create_dir_all(&out))
+        .and_then(|_| std::fs::write(assets.join("Contents.json"), format!("{{{}}}", info)))
+        .and_then(|_| std::fs::write(set.join("Contents.json"), format!("{{\"images\":[{{\"filename\":\"icon.png\",\"idiom\":\"universal\",\"platform\":\"ios\",\"size\":\"1024x1024\"}}],{}}}", info)))
+        .and_then(|_| std::fs::write(set.join("icon.png"), icon));
+    wrote.map_err(|e| format!("cannot write {}: {}", dir.display(), e))?;
+    let mut args: Vec<String> = ["actool", "--compile"].map(String::from).to_vec();
+    args.push(out.display().to_string());
+    args.extend(["--platform", "iphoneos", "--minimum-deployment-target", crate::toolchain::IOS_VERSION, "--target-device", "iphone", "--target-device", "ipad"].map(String::from));
+    args.extend(["--app-icon", ICON_NAME, "--output-format", "human-readable-text", "--errors", "--output-partial-info-plist"].map(String::from));
+    args.push(dir.join("partial.plist").display().to_string());
+    args.push(assets.display().to_string());
+    let said = run("xcrun", &args)?;
+    std::fs::read(out.join("Assets.car")).map_err(|_| format!("Xcode's actool made no catalogue of the icon:\n{}", said.trim()))
+}
+
+/// Whether the icon has parts that are not opaque: the Home Screen shows them black.
+pub fn ios_icon_is_clear(app: &App) -> bool {
+    matches!(ios_icon_image(app), Ok(Some(img)) if img.rgba.chunks_exact(4).any(|p| p[3] < 255))
 }
 
 /// The images of an `.icns` file: each type, and its size in pixels. A type ending in `@2x`
@@ -922,7 +1011,7 @@ mod tests {
 
     #[test]
     fn ios_plist_asks_for_120_hz() {
-        let p = ios_info_plist(&app(), true, false);
+        let p = ios_info_plist(&app(), true, IosIcon::None);
         assert!(p.contains("<key>CADisableMinimumFrameDurationOnPhone</key>\n\t<true/>"), "{}", p);
         assert!(p.contains("<key>CFBundleExecutable</key>\n\t<string>Activity &amp; Co</string>"));
         assert!(p.contains("<key>CFBundleIdentifier</key>\n\t<string>dev.example.activity</string>"));
@@ -930,7 +1019,7 @@ mod tests {
         assert!(p.contains("<key>UISceneConfigurationName</key>\n\t\t\t\t\t<string>Default</string>"));
         assert!(p.contains("<key>MinimumOSVersion</key>\n\t<string>16.0</string>"));
         assert!(p.contains("<key>UILaunchScreen</key>\n\t<dict/>"));
-        assert!(ios_info_plist(&app(), false, false).contains("<string>iPhoneOS</string>"));
+        assert!(ios_info_plist(&app(), false, IosIcon::None).contains("<string>iPhoneOS</string>"));
         assert_eq!(p.matches("<dict>").count(), p.matches("</dict>").count());
         assert_eq!(p.matches("<array>").count(), p.matches("</array>").count());
     }
@@ -942,13 +1031,15 @@ mod tests {
             ("NSCameraUsageDescription".into(), Value::Str("To read the code on your Mac".into())),
             ("UISupportedInterfaceOrientations".into(), Value::Array(vec![Value::Str("UIInterfaceOrientationPortrait".into())])),
         ];
-        let p = ios_info_plist(&a, false, true);
+        let p = ios_info_plist(&a, false, IosIcon::Catalogue);
         assert!(p.contains("<key>NSCameraUsageDescription</key>\n\t<string>To read the code on your Mac</string>"), "{}", p);
         // One of the program's own takes the place of the one every app gets.
         assert_eq!(p.matches("<key>UISupportedInterfaceOrientations</key>").count(), 1);
         assert!(!p.contains("LandscapeLeft"));
         assert!(p.contains("<key>CFBundleIcons</key>") && p.contains("<string>AppIcon60x60</string>"));
-        assert!(!ios_info_plist(&app(), false, false).contains("CFBundleIcons"));
+        assert_eq!(p.matches("<key>CFBundleIconName</key>").count(), 3);
+        assert!(!ios_info_plist(&app(), false, IosIcon::None).contains("CFBundleIcon"));
+        assert!(!ios_info_plist(&app(), false, IosIcon::Files).contains("CFBundleIconName"));
         assert_eq!(p.matches("<dict>").count(), p.matches("</dict>").count());
         // The keys it writes itself are those a program is refused.
         for line in p.lines().filter(|l| l.starts_with("\t<key>")) {
@@ -956,6 +1047,25 @@ mod tests {
             let free = key.starts_with("NS") || key.starts_with("UILaunch") || key.starts_with("UISupported");
             assert_eq!(IOS_PLIST_KEYS.contains(&key), !free, "{}", key);
         }
+    }
+
+    #[test]
+    fn ios_table() {
+        let dir = std::env::temp_dir().join(format!("uni-app-ios-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("p.xcprivacy"), "<plist version=\"1.0\"><dict/></plist>").unwrap();
+        std::fs::write(dir.join("notes.txt"), "none").unwrap();
+        let read_with = |table: &str| {
+            std::fs::write(dir.join("uni.toml"), format!("[app.ios]\n{}", table)).unwrap();
+            read(&dir, "stem", "ios").map(|a| a.ios)
+        };
+        assert_eq!(read_with("privacy = \"p.xcprivacy\"").unwrap().privacy, Some(dir.join("p.xcprivacy")));
+        assert!(read_with("").unwrap().privacy.is_none());
+        for (bad, says) in [("privacy = \"missing\"", "the privacy manifest"), ("privacy = \"notes.txt\"", "is not a property list"), ("private = true", "it takes team, info and privacy")] {
+            let e = read_with(bad).unwrap_err();
+            assert!(e.contains("[app.ios]") && e.contains(says), "{}: {}", bad, e);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -968,6 +1078,9 @@ mod tests {
         a.icon = Some(dir.join("icon.png"));
         std::fs::write(dir.join("icon.png"), square(256)).unwrap();
         let made = ios_icon(&a).unwrap();
+        assert!(ios_icon_is_clear(&a));
+        // No transparency channel, which the App Store refuses.
+        assert!(made.iter().all(|(_, png)| png[25] == 2 && crate::png::decode(png).unwrap().rgba[..4] == [157, 157, 157, 255]));
         let sizes: Vec<(&str, u32)> = made.iter().map(|(n, png)| (*n, crate::png::decode(png).unwrap().width)).collect();
         assert_eq!(sizes, IOS_ICONS.to_vec());
         std::fs::write(dir.join("icon.png"), square(100)).unwrap();

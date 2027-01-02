@@ -219,7 +219,17 @@ saying why:
 ```toml
 [app.ios]
 info = { NSCameraUsageDescription = "To read the code on your Mac", NSFaceIDUsageDescription = "To check that it is you" }
+privacy = "PrivacyInfo.xcprivacy"
 ```
+
+`privacy` names the app's [privacy manifest](https://developer.apple.com/documentation/bundleresources/privacy-manifest-files),
+a property list that says what the app collects and why it uses the calls Apple asks a reason
+for. It goes in the bundle as `PrivacyInfo.xcprivacy`. The App Store refuses a program that uses
+such a call and has none, and looking at a file's size or date is one.
+
+A Mac with Xcode also puts the icon in an asset catalogue, `Assets.car`, which the App Store
+asks for. iOS rounds the icon's corners itself and shows transparent parts black, so give it a
+square that is opaque to its corners; `uni` says so when it is not.
 
 Then:
 
