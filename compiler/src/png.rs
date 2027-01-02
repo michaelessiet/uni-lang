@@ -734,22 +734,35 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 /// The image as a PNG file of 8-bit RGBA. Each row has the filter whose bytes are smallest,
 /// counted as signed, which is what makes them compress best for most images.
 pub fn encode(img: &Image) -> Vec<u8> {
-    let stride = img.width as usize * 4;
-    let mut raw = Vec::with_capacity((stride + 1) * img.height as usize);
+    encode_samples(img.width, img.height, &img.rgba, 4)
+}
+
+/// The image as a PNG with no transparency channel at all, over black: what the App Store asks of
+/// an app's icon, and what the Home Screen shows of one with transparent parts.
+pub fn encode_opaque(img: &Image) -> Vec<u8> {
+    let over = |v: u8, a: u8| ((v as u32 * a as u32 + 127) / 255) as u8;
+    let rgb: Vec<u8> = img.rgba.chunks_exact(4).flat_map(|p| [over(p[0], p[3]), over(p[1], p[3]), over(p[2], p[3])]).collect();
+    encode_samples(img.width, img.height, &rgb, 3)
+}
+
+/// A PNG of `samples`, `per` bytes a pixel: 4 with transparency and 3 without.
+fn encode_samples(width: u32, height: u32, samples: &[u8], per: usize) -> Vec<u8> {
+    let stride = width as usize * per;
+    let mut raw = Vec::with_capacity((stride + 1) * height as usize);
     let zero = vec![0u8; stride];
     let mut candidate = vec![0u8; stride];
     let mut best = vec![0u8; stride];
-    for y in 0..img.height as usize {
-        let row = &img.rgba[y * stride..(y + 1) * stride];
-        let up = if y == 0 { &zero[..] } else { &img.rgba[(y - 1) * stride..y * stride] };
+    for y in 0..height as usize {
+        let row = &samples[y * stride..(y + 1) * stride];
+        let up = if y == 0 { &zero[..] } else { &samples[(y - 1) * stride..y * stride] };
         let mut best_kind = 0u8;
         let mut best_cost = u64::MAX;
         for kind in 0..5u8 {
             let mut cost = 0u64;
             for x in 0..stride {
-                let a = if x >= 4 { row[x - 4] } else { 0 };
+                let a = if x >= per { row[x - per] } else { 0 };
                 let b = up[x];
-                let c = if x >= 4 { up[x - 4] } else { 0 };
+                let c = if x >= per { up[x - per] } else { 0 };
                 let v = row[x].wrapping_sub(match kind {
                     0 => 0,
                     1 => a,
@@ -771,9 +784,9 @@ pub fn encode(img: &Image) -> Vec<u8> {
     }
     let mut out = SIGNATURE.to_vec();
     let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&img.width.to_be_bytes());
-    ihdr.extend_from_slice(&img.height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, if per == 4 { 6 } else { 2 }, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
     chunk(&mut out, b"IDAT", &deflate_zlib(&raw));
     chunk(&mut out, b"IEND", &[]);

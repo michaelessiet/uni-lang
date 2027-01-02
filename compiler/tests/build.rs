@@ -410,6 +410,38 @@ fn ios_programs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What the App Store asks of an iOS app's bundle: the icon in an asset catalogue, which Xcode's
+/// `actool` makes, and the privacy manifest `[app.ios]` names. §19/target-ios
+#[test]
+fn ios_app_has_what_the_store_asks_for() {
+    let has_sdk = Command::new("xcrun").args(["--sdk", "iphonesimulator", "--show-sdk-path"]).output().map(|o| o.status.success()).unwrap_or(false);
+    if !has_sdk {
+        skipped!("no Xcode with the iOS simulator's SDK (xcrun --sdk iphonesimulator)");
+        return;
+    }
+    let dir = scratch("ios-store");
+    std::fs::write(dir.join("main.uni"), FIB).unwrap();
+    let manifest = "<plist version=\"1.0\"><dict><key>NSPrivacyTracking</key><false/></dict></plist>";
+    std::fs::write(dir.join("privacy.plist"), manifest).unwrap();
+    std::fs::copy(root().join("compiler/tests/app/icon-256.png"), dir.join("icon.png")).unwrap();
+    std::fs::write(dir.join("uni.toml"), "[app]\nname = \"Fib\"\nicon = \"icon.png\"\n[app.ios]\nprivacy = \"privacy.plist\"\n").unwrap();
+    let triple = if cfg!(target_arch = "x86_64") { "x86_64-apple-ios-sim" } else { "aarch64-apple-ios-sim" };
+    let build = || uni_in(&dir, &["build", "--app", "--target", triple, "main.uni"]);
+    let out = build();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let app = dir.join("Fib.app");
+    assert_eq!(std::fs::read_to_string(app.join("PrivacyInfo.xcprivacy")).unwrap(), manifest);
+    let info = Command::new("xcrun").args(["assetutil", "--info"]).arg(app.join("Assets.car")).output().unwrap();
+    assert!(text(&info.stdout).contains("\"AppIcon\""), "{}\n{}", text(&out.stderr), text(&info.stdout));
+    assert!(std::fs::read_to_string(app.join("Info.plist")).unwrap().contains("<key>CFBundleIconName</key>"));
+    // Both go when the app no longer has them.
+    std::fs::write(dir.join("uni.toml"), "[app]\nname = \"Fib\"\n").unwrap();
+    let out = build();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!app.join("PrivacyInfo.xcprivacy").exists() && !app.join("Assets.car").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What iOS lets a program do and not: zlib and SQLite from the SDK, no other process, and no
 /// TLS yet.
 const IOS_LIMITS: &str = "import compress
