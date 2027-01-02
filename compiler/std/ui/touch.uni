@@ -70,6 +70,8 @@ enum TouchMode {
     Direct,
     /// Scrolling the scroll view under where it went down.
     Scrolling,
+    /// Scrolling across the row that scrolls across (`scroll: true`) under where it went down.
+    ScrollingX,
     /// Panning the element with `.on_pan` under where it went down.
     Panning,
     /// Two fingers pinching the element with `.on_pinch` between them.
@@ -172,7 +174,7 @@ fn touch_down(mut rt: Runtime, id: i64, x: f64, y: f64) {
 /// finger was doing stops. Otherwise it is not followed.
 fn second_finger(mut rt: Runtime, id: i64, x: f64, y: f64) {
     const mode = rt.touch.mode
-    if mode != Pending && mode != Scrolling && mode != Panning && mode != Swiping {
+    if mode != Pending && mode != Scrolling && mode != ScrollingX && mode != Panning && mode != Swiping {
         return
     }
     const first = rt.touch.touches[0].copy()
@@ -220,7 +222,20 @@ fn touch_move(mut rt: Runtime, id: i64, x: f64, y: f64) {
                     pans = !(s.starts_with(p) && s.len > p.len)
                 }
             }
-            if pans {
+            // Mostly across, over a row that can scroll across: the row moves, not what holds it.
+            var across = String.new()
+            if math.abs(x - t.start_x) > math.abs(y - t.start_y) {
+                if const row = scroll_x_at(rt.tree, t.start_x, t.start_y) {
+                    if (rt.scroll_x_max.get(row) ?? 0.0) > 0.5 && (pan == None || row.starts_with(pan!)) {
+                        across = row.copy()
+                    }
+                }
+            }
+            if across.len > 0 {
+                rt.touch.mode = ScrollingX
+                rt.touch.path = across.copy()
+                _ = scroll_x_by(mut rt, across, prev_x - x)
+            } else if pans {
                 rt.touch.mode = Panning
                 rt.touch.path = pan!.copy()
                 touch_pan(mut rt, pan_of(Began, x, y, t.start_x, t.start_y, t.samples))
@@ -234,6 +249,10 @@ fn touch_move(mut rt: Runtime, id: i64, x: f64, y: f64) {
             }
         }
         Scrolling => wheel(mut rt, t.start_x, t.start_y, prev_y - y),
+        ScrollingX => {
+            const row = rt.touch.path.copy()
+            _ = scroll_x_by(mut rt, row, prev_x - x)
+        }
         Panning => touch_pan(mut rt, pan_of(Changed, x, y, t.start_x, t.start_y, t.samples)),
         Swiping => swipe_by(mut rt, x - prev_x, y - prev_y),
         Pinching => {

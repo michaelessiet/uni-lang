@@ -3,7 +3,8 @@
 // the scroll view under it and flings it, stops a fling, or pans an element with `.on_pan`
 // (the innermost of the two takes it); a finger held still presses long, opens a context
 // menu or selects a word; two fingers pinch; a slider follows a finger; the pointer pans as a
-// finger does, and a trackpad pinches; the safe area and the keyboard pad the window.
+// finger does, and a trackpad pinches; the safe area and the keyboard pad the window; a finger
+// across a row that scrolls across moves it, and one that goes mostly up scrolls what holds it.
 @experimental import ui
 @experimental import ui.testing
 import math
@@ -46,6 +47,23 @@ struct Board implements ui.Component {
             Column(height: 120, border: Border, key: 2) {
                 Text("Photo")
             }.on_pinch((mut me, p) => me.pinches.push("{p.phase} {math.round(p.scale * 100) / 100} {math.round(p.rotation * 100) / 100}"))
+        }
+    }
+}
+
+struct Strip implements ui.Component {
+    fn view(self): ui.View<Strip> {
+        return Window("Strip", width: 400, height: 600) {
+            Scroll(grow: 1, key: 1) {
+                Row(gap: 8, scroll: true, key: 2) {
+                    for i in 0..20 {
+                        Text("Chip {i}", padding: 12)
+                    }
+                }
+                for i in 0..40 {
+                    Text("Row {i}", padding: 4)
+                }
+            }
         }
     }
 }
@@ -181,4 +199,18 @@ test "a window that reaches its edges, and a view that pads itself" {
     app.set_safe_area(ui.Insets { top: 47, left: 10, bottom: 34 })
     const f = app.frame_of(key: 1)
     print("background from {f.y} to {f.y + f.height}, caption at {app.frame_of(key: 3).x}, {app.frame_of(key: 3).y}")
+}
+
+test "a finger across a row that scrolls across moves it" {
+    var app = ui.testing.start(Strip {})
+    const f = app.frame_of(key: 2)
+    const y = f.y + f.height / 2
+    app.swipe(f.x + 300, y, f.x + 100, y + 10, ms: 300)
+    print("across: row at {app.scroll_x_offset(key: 2)}, page still {app.scroll_offset(key: 1)}")
+    // Back, and no further than its start.
+    app.swipe(f.x + 50, y, f.x + 390, y, ms: 300)
+    print("back: row at {app.scroll_x_offset(key: 2)}")
+    // Mostly up over the row: the page scrolls, and the row stays.
+    app.swipe(f.x + 200, y + 40, f.x + 210, y - 60, ms: 300)
+    print("up: row at {app.scroll_x_offset(key: 2)}, page moved {app.scroll_offset(key: 1) > 0}")
 }
