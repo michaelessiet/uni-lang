@@ -908,6 +908,18 @@ static int upload(G *g, Tex *t, int32_t width, int32_t bpp, const uint8_t *pixel
     return result;
 }
 
+#if defined(__ANDROID__)
+/* Copies the staging buffer, written with all of a texture's pixels, into the texture. */
+static int send_staged(G *g, Tex *t) {
+    VkBufferImageCopy region = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {(uint32_t)t->w, (uint32_t)t->h, 1}};
+    if (begin(g)) return -1;
+    transition(g, g->cur->cmd, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    g->vkCmdCopyBufferToImage(g->cur->cmd, g->staging.buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    transition(g, g->cur->cmd, t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    return submit(g);
+}
+#endif
+
 void uni_gpu_close(G *g);
 
 /* Opens the first device that draws, a software one first when `software` (as tests want,
@@ -1051,6 +1063,113 @@ int32_t uni_gpu_texture(G *g, int32_t slot, int32_t width, int32_t height, const
     }
     return upload(g, t, width, 4, pixels, NULL, 0);
 }
+
+/* ---- Android's hardware buffers
+ *
+ * An `AHardwareBuffer` is memory the system's parts hand each other: a decoder's pictures, the
+ * camera's, a screen's. One that the processor can read is copied into a texture. The functions
+ * are looked up, as Vulkan's are, so that a program without a window links nothing for them. */
+
+#if defined(__ANDROID__)
+#include <android/hardware_buffer.h>
+
+static struct {
+    __typeof__(AHardwareBuffer_describe) *describe;
+    __typeof__(AHardwareBuffer_acquire) *acquire;
+    __typeof__(AHardwareBuffer_release) *release;
+    __typeof__(AHardwareBuffer_lock) *lock;
+    __typeof__(AHardwareBuffer_unlock) *unlock;
+} buffers;
+static int buffers_found;
+
+static void find_buffers(void) {
+    void *h = dlopen("libnativewindow.so", RTLD_NOW | RTLD_LOCAL);
+    if (!h) return;
+    *(void **)&buffers.describe = dlsym(h, "AHardwareBuffer_describe");
+    *(void **)&buffers.acquire = dlsym(h, "AHardwareBuffer_acquire");
+    *(void **)&buffers.release = dlsym(h, "AHardwareBuffer_release");
+    *(void **)&buffers.lock = dlsym(h, "AHardwareBuffer_lock");
+    *(void **)&buffers.unlock = dlsym(h, "AHardwareBuffer_unlock");
+    buffers_found = buffers.describe && buffers.acquire && buffers.release && buffers.lock && buffers.unlock;
+}
+
+static int have_buffers(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, find_buffers);
+    return buffers_found;
+}
+
+/* A buffer's width and height into `w` and `h`: 1, or 0 when it is not one that can be drawn. */
+int32_t uni_gpu_buffer_size(void *buffer, int32_t *w, int32_t *h) {
+    if (!buffer || !have_buffers()) return 0;
+    AHardwareBuffer_Desc d;
+    buffers.describe(buffer, &d);
+    int known = d.format == AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM || d.format == AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM;
+    if (!known || d.width == 0 || d.height == 0 || d.width > 8192 || d.height > 8192) return 0;
+    *w = (int32_t)d.width;
+    *h = (int32_t)d.height;
+    return 1;
+}
+
+void uni_gpu_buffer_keep(void *buffer) {
+    if (buffer && have_buffers()) buffers.acquire(buffer);
+}
+
+void uni_gpu_buffer_drop(void *buffer) {
+    if (buffer && have_buffers()) buffers.release(buffer);
+}
+
+/* A buffer's pixels into `to`, its rows together: 0, or -1 when its memory cannot be read. */
+static int read_buffer(AHardwareBuffer *buffer, uint8_t *to) {
+    AHardwareBuffer_Desc d;
+    buffers.describe(buffer, &d);
+    void *from = NULL;
+    if (buffers.lock(buffer, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, -1, NULL, &from) != 0 || !from) return -1;
+    size_t w = d.width, h = d.height;
+    for (size_t i = 0; i < h; i++) memcpy(to + i * w * 4, (const uint8_t *)from + i * d.stride * 4, w * 4);
+    if (d.format == AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM) {
+        for (size_t i = 3; i < w * h * 4; i += 4) to[i] = 255;
+    }
+    buffers.unlock(buffer, NULL);
+    return 0;
+}
+
+/* Texture `slot` to a buffer's pixels as they are now. */
+int32_t uni_gpu_buffer(G *g, int32_t slot, void *buffer) {
+    int32_t w = 0, h = 0;
+    if (slot < 0 || slot >= MAX_TEXTURES || !uni_gpu_buffer_size(buffer, &w, &h)) {
+        snprintf(g->error, sizeof g->error, "the hardware buffer is not one of red, green, blue and alpha with 8 bits each");
+        return -1;
+    }
+    Tex *t = &g->textures[slot];
+    if (settle(g)) return -1;
+    if (t->w != w || t->h != h || !t->image) {
+        if (t->image) idle(g);
+        if (tex_make(g, t, w, h, VK_FORMAT_R8G8B8A8_UNORM, 0)) return -1;
+    }
+    if (buf_reserve(g, &g->staging, (VkDeviceSize)w * h * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) return -1;
+    if (read_buffer(buffer, g->staging.map)) {
+        snprintf(g->error, sizeof g->error, "the processor cannot read the hardware buffer: it must be made with AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN");
+        return -1;
+    }
+    return send_staged(g, t);
+}
+#else
+int32_t uni_gpu_buffer_size(void *buffer, int32_t *w, int32_t *h) {
+    (void)buffer, (void)w, (void)h;
+    return 0;
+}
+
+void uni_gpu_buffer_keep(void *buffer) { (void)buffer; }
+
+void uni_gpu_buffer_drop(void *buffer) { (void)buffer; }
+
+int32_t uni_gpu_buffer(G *g, int32_t slot, void *buffer) {
+    (void)slot, (void)buffer;
+    snprintf(g->error, sizeof g->error, "only Android has hardware buffers");
+    return -1;
+}
+#endif
 
 /* Lets texture `slot` go. */
 void uni_gpu_texture_free(G *g, int32_t slot) {

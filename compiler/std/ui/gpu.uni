@@ -48,6 +48,10 @@ extern fn uni_gpu_target_free(g: *void, t: *void)
 extern fn uni_gpu_render(g: *void, t: *void, data: *f32, data_len: i64, clips: *f32, clip_count: i64, params: *f32, params_len: i64, ops: *i32, ops_len: i64): i32
 extern fn uni_gpu_read(g: *void, t: *void, out: *u8): i32
 extern fn uni_gpu_read_into(g: *void, t: *void, out: *u8, stride: i64, bgra: i32): i32
+extern fn uni_gpu_buffer_size(buffer: *void, w: *i32, h: *i32): i32
+extern fn uni_gpu_buffer_keep(buffer: *void)
+extern fn uni_gpu_buffer_drop(buffer: *void)
+extern fn uni_gpu_buffer(g: *void, slot: i32, buffer: *void): i32
 extern fn uni_gpu_surface(g: *void, system: i32, display: *void, window: u64, mailbox: i32): *void
 extern fn uni_gpu_surface_free(g: *void, s: *void)
 extern fn uni_gpu_surface_mailbox(g: *void, s: *void): i32
@@ -940,21 +944,41 @@ pub struct Device {
         return
     }
 
-    /// A texture over an `IOSurfaceRef`'s memory, such as a simulator's display or a
-    /// `CVPixelBuffer`'s: nothing is copied, and each frame that draws it shows what the
-    /// surface's owner last wrote there. Only a Metal device has them; the surface must be
-    /// 32BGRA or 32RGBA, and is kept by the texture until `free`.
+    /// A texture of a surface of the system's (`surface_size`), for `Frame.texture`. On Metal it is
+    /// over an `IOSurfaceRef`'s memory, such as a simulator's display or a `CVPixelBuffer`'s:
+    /// nothing is copied, and each frame that draws it shows what the surface's owner last wrote
+    /// there; the surface is kept by the texture until `free`. On Android it holds a copy of an
+    /// `AHardwareBuffer`'s pixels as they are now (`write_surface` copies them again).
     pub unsafe fn surface_texture(self, surface: *void): Result<Texture> {
-        const m = self.metal ?? return error("only a Metal device draws a surface's memory")
-        const size = apple.iosurface_size(surface)
+        const size = surface_size(surface)
+        if self.metal == None && size.0 <= 0 {
+            return error("only a Metal device draws an IOSurface's memory, and only Android has hardware buffers")
+        }
         const slot = self.take_slot()?
-        match m.surface_texture(slot, surface) {
-            Ok(_) => return Texture { width: size.0, height: size.1, slot: slot },
+        const t = Texture { width: size.0, height: size.1, slot: slot }
+        const made = if const m = self.metal { m.surface_texture(slot, surface) } else { self.write_surface(t, surface) }
+        match made {
+            Ok(_) => return t,
             Err(e) => {
                 self.slots[slot] = false
-                return Err(e)
+                return Err(e.copy())
             }
         }
+    }
+
+    /// Copies an `AHardwareBuffer`'s pixels over a texture of its size, on Android.
+    pub unsafe fn write_surface(self, texture: Texture, surface: *void): Result<void> {
+        const size = surface_size(surface)
+        if self.metal != None || size.0 != texture.width || size.1 != texture.height || size.0 <= 0 {
+            return error("a texture of {texture.width} by {texture.height} pixels takes a hardware buffer of that size")
+        }
+        if texture.slot < 0 || texture.slot >= MAX_TEXTURES || !self.slots[texture.slot] {
+            return error("the texture is not one this device holds")
+        }
+        if uni_gpu_buffer(self.handle.ptr, texture.slot as i32, surface) != 0 {
+            return error("cannot send a hardware buffer to the GPU: {self.last_error()}")
+        }
+        return
     }
 
     /// Lets a texture go: its slot is free for another.
@@ -1351,6 +1375,37 @@ pub fn bgra(img: image.Image): List<u8> {
         i += 4
     }
     return out
+}
+
+/// The width and height of a surface of the system's, memory that its parts hand each other: an
+/// `IOSurfaceRef` on Apple's systems, and on Android an `AHardwareBuffer` of red, green, blue and
+/// alpha with 8 bits each, which the processor can read. (0, 0) for what cannot be drawn, and
+/// elsewhere.
+pub unsafe fn surface_size(surface: *void): (i64, i64) {
+    if os.TARGET != "android" {
+        return apple.iosurface_size(surface)
+    }
+    var w: i32 = 0
+    var h: i32 = 0
+    return if uni_gpu_buffer_size(surface, &w, &h) != 0 { (w as i64, h as i64) } else { (0, 0) }
+}
+
+/// Keeps a surface of the system's until `surface_drop`, and gives it.
+pub unsafe fn surface_keep(surface: *void): *void {
+    if os.TARGET != "android" {
+        return apple.cf_retain(surface)
+    }
+    uni_gpu_buffer_keep(surface)
+    return surface
+}
+
+/// Lets go of a surface kept with `surface_keep`.
+pub unsafe fn surface_drop(surface: *void) {
+    if os.TARGET == "android" {
+        uni_gpu_buffer_drop(surface)
+    } else {
+        apple.cf_release(surface)
+    }
 }
 
 /// A window of the system's, for `Device.window_surface`: an X11 window, by Xlib's connection
