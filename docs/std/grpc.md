@@ -64,9 +64,6 @@ another protocol.
 | `call.cancel()` | Ends the call from this side (`RST_STREAM` with `CANCEL`); `next` then gives `CANCELLED` |
 | `c.is_open()`, `c.close()` | Whether the connection still works; `close` takes the client and ends every call on the connection with `UNAVAILABLE` (copies of a `Client` share one connection) |
 
-The calls are async only, with no `_blocking` versions: a connection's frames are read by a
-task of its own, which runs while the program awaits.
-
 On a bidirectional call, `send` and `next` may run in two tasks at once, one sending while the
 other takes what the server sends, or in turn in one; one task sends at a time. `send` waits
 while the server has no room, and fails once the server has ended the call (whose status `next`
@@ -117,6 +114,37 @@ A method is named as gRPC names it, `/package.Service/Method`, and messages are 
 Flow control is the program's own pace: once `window` bytes have come and not been taken, the
 server waits. A program that shows video frames as they come gets them no faster than it takes
 them. A message larger than the window still comes whole.
+
+### From threads
+
+`grpc.connect_blocking(host, port, options)` opens a connection for code that is not async, such
+as a thread that `spawn` starts, and each call above has a `_blocking` version for it:
+`unary_blocking`, `server_stream_blocking`, `client_stream_blocking`, `bidi_stream_blocking`, and
+on a `Call` `next_blocking`, `send_blocking`, `close_send_blocking`, `close_and_receive_blocking`
+and `cancel_blocking`. A thread of the connection's own reads its frames, so copies of one
+`Client` can make calls from several threads at once, and a stream's messages are taken where
+they are used, while a window's thread does something else.
+
+```uni,no_run
+@experimental import grpc
+
+const SCREEN = "/android.emulation.control.EmulatorController/streamScreenshot"
+
+@blocking
+fn watch(port: i64, take: fn([u8])): Result<void, grpc.Status> {
+    const client = grpc.connect_blocking("127.0.0.1", port)?
+    const call = client.server_stream_blocking(SCREEN, [])?
+    while const frame = call.next_blocking()? {
+        take(frame)
+    }
+    return
+}
+```
+
+A client belongs to one side: one from `connect` makes its calls in async code, and one from
+`connect_blocking` with the `_blocking` versions. The other kind gives `FAILED_PRECONDITION`.
+`connect_blocking` has no TLS yet, and gives `UNIMPLEMENTED` when `Options.tls` asks for it.
+Handlers and a server are async only.
 
 ## Status
 

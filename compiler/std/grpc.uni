@@ -65,6 +65,10 @@
 //! `Options.tls` connects with TLS, offering HTTP/2 by ALPN, as a server on the internet needs;
 //! `listen_tls` serves with it, from a certificate and its key.
 //!
+//! Code that is not async, such as a thread that `spawn` starts, connects with `connect_blocking`
+//! and makes its calls with the `_blocking` versions of all of these, from as many threads as it
+//! likes.
+//!
 //! Not yet here: compressed messages, and server push.
 import net
 import time
@@ -186,7 +190,9 @@ pub struct Options {
 }
 
 /// A connection to a gRPC server, shared by every call made on it. Copies refer to the same
-/// connection.
+/// connection. One from `connect` is for async code; one from `connect_blocking` is for a `main`
+/// that is not async, tests and worker threads, any number of them at once, and its calls are
+/// made with the `_blocking` methods, as the calls' own are.
 pub struct Client {
     link: Link
     metadata: Map<String, String>
@@ -221,6 +227,31 @@ pub struct Client {
         return await self.open(method, metadata, timeout_ms)
     }
 
+    /// `unary` for code that is not async, on a client from `connect_blocking`.
+    @blocking
+    pub fn unary_blocking(self, method: str, request: [u8], metadata: Map<String, String> = Map<String, String>.new(), timeout_ms: i64 = 0): Result<List<u8>, Status> {
+        return self.start_blocking(method, request, metadata, timeout_ms)?.one_reply_blocking()
+    }
+
+    /// `server_stream` for code that is not async, on a client from `connect_blocking`.
+    @blocking
+    pub fn server_stream_blocking(self, method: str, request: [u8], metadata: Map<String, String> = Map<String, String>.new(), timeout_ms: i64 = 0): Result<Call, Status> {
+        return self.start_blocking(method, request, metadata, timeout_ms)
+    }
+
+    /// `client_stream` for code that is not async, on a client from `connect_blocking`.
+    @blocking
+    pub fn client_stream_blocking(self, method: str, metadata: Map<String, String> = Map<String, String>.new(), timeout_ms: i64 = 0): Result<Call, Status> {
+        return self.open_blocking(method, metadata, timeout_ms)
+    }
+
+    /// `bidi_stream` for code that is not async, on a client from `connect_blocking`. One thread
+    /// may send while another takes the server's messages.
+    @blocking
+    pub fn bidi_stream_blocking(self, method: str, metadata: Map<String, String> = Map<String, String>.new(), timeout_ms: i64 = 0): Result<Call, Status> {
+        return self.open_blocking(method, metadata, timeout_ms)
+    }
+
     /// Whether the connection is still open for new calls.
     pub fn is_open(self): bool {
         const failed = self.link.state.lock().failed.len > 0
@@ -244,7 +275,31 @@ pub struct Client {
 
     /// A call with its headers sent and its stream open for messages.
     async fn open(self, method: str, metadata: Map<String, String>, timeout_ms: i64): Result<Call, Status> {
+        if self.link.threads {
+            return Err(wrong_side("connect_blocking", "the _blocking methods"))
+        }
         const deadline = if timeout_ms > 0 { time.now_ms() + timeout_ms } else { 0 }
+        const headers = self.request_headers(method, metadata, timeout_ms)
+        const events = new_inbox()
+        // Streams must open in the order of their numbers, so one opens at a time.
+        _ = await self.link.opening.receive()
+        const id = self.link.open_stream(events)
+        if id < 0 {
+            self.link.opening.send(true)
+            return Err(status(UNAVAILABLE, self.link.why()))
+        }
+        const sent = await self.link.send_headers(id, headers, false)
+        self.link.opening.send(true)
+        const call = Call { link: self.link, id: id, state: events.state, events: events, deadline_ms: deadline }
+        if const e = sent.err() {
+            call.finish()
+            return Err(e)
+        }
+        return call
+    }
+
+    /// A call's headers, the client's metadata and its own after gRPC's.
+    fn request_headers(self, method: str, metadata: Map<String, String>, timeout_ms: i64): List<Header> {
         var headers: List<Header> = [
             header(":method", "POST"),
             header(":scheme", if self.tls { "https" } else { "http" }),
@@ -263,23 +318,50 @@ pub struct Client {
         for name, value in metadata {
             headers.push(header(name.to_lower(), value))
         }
+        return headers
+    }
+
+    /// `start` for a worker thread.
+    @blocking
+    fn start_blocking(self, method: str, request: [u8], metadata: Map<String, String>, timeout_ms: i64): Result<Call, Status> {
+        const call = self.open_blocking(method, metadata, timeout_ms)?
+        if const e = call.send_message_blocking(request, true).err() {
+            call.finish()
+            return Err(e)
+        }
+        return call
+    }
+
+    /// `open` for a worker thread.
+    @blocking
+    fn open_blocking(self, method: str, metadata: Map<String, String>, timeout_ms: i64): Result<Call, Status> {
+        if !self.link.threads {
+            return Err(wrong_side("connect", "the async methods"))
+        }
+        const deadline = if timeout_ms > 0 { time.now_ms() + timeout_ms } else { 0 }
+        const headers = self.request_headers(method, metadata, timeout_ms)
         const events = new_inbox()
-        // Streams must open in the order of their numbers, so one opens at a time.
-        _ = await self.link.opening.receive()
+        // One opens at a time, as in `open`.
+        _ = self.link.opening.receive_blocking()
         const id = self.link.open_stream(events)
         if id < 0 {
             self.link.opening.send(true)
             return Err(status(UNAVAILABLE, self.link.why()))
         }
-        const sent = await self.link.send_headers(id, headers, false)
+        const sent = self.link.send_now(self.link.header_frames(id, headers, false))
         self.link.opening.send(true)
-        const call = Call { link: self.link, id: id, state: events.state, events: events, deadline_ms: deadline }
+        const call = Call { link: self.link.copy(), id: id, state: events.state, events: events, deadline_ms: deadline }
         if const e = sent.err() {
             call.finish()
             return Err(e)
         }
         return call
     }
+}
+
+/// A client used from the side it was not made for.
+fn wrong_side(made_with: str, use_with: str): Status {
+    return status(FAILED_PRECONDITION, "a client from {made_with} makes its calls with {use_with}")
 }
 
 /// Connects to a gRPC server on `host` and `port`: over HTTP/2 without TLS (`h2c`, which a
@@ -308,15 +390,46 @@ pub async fn connect(host: str, port: i64, options: Options = Options {}): Resul
         }
     }
     const link = new_link(conn, false, options.window, options.connection_window, options.max_frame, options.max_message)
-    var hello = List<u8>.new()
-    hello.extend(PREFACE.bytes().to_list())
-    hello.extend(hello_frames(link))
-    if const e = (await conn.write_bytes(hello)).err() {
+    if const e = (await conn.write_bytes(client_hello(link))).err() {
         return Err(unavailable(e))
     }
     read_frames(link, None).detach()
+    return client_on(link, host, port, options)
+}
+
+/// `connect` for code that is not async: a `main` that is not, a test, or a worker thread. A
+/// thread of the client's own reads what the server sends until the connection closes, so
+/// several threads may make calls at once, with the `_blocking` methods. Not yet with TLS.
+@blocking
+pub fn connect_blocking(host: str, port: i64, options: Options = Options {}): Result<Client, Status> {
+    if options.tls {
+        // A TLS session is one state for both ways, which a thread that waits to read holds.
+        return Err(status(UNIMPLEMENTED, "connect_blocking has no TLS yet: use connect, in async code"))
+    }
+    const conn = match net.connect_blocking(host, port, options.connect_timeout_ms) {
+        Ok(c) => c,
+        Err(e) => return Err(unavailable(e)),
+    }
+    var link = new_link(conn, false, options.window, options.connection_window, options.max_frame, options.max_message)
+    link.threads = true
+    if const e = link.send_now(client_hello(link)).err() {
+        return Err(e)
+    }
+    const reads = link.copy()
+    spawn(() => read_frames_blocking(reads)).detach()
+    return client_on(link, host, port, options)
+}
+
+/// What a client sends first: HTTP/2's preface, then its settings.
+fn client_hello(link: Link): List<u8> {
+    var hello = PREFACE.bytes().to_list()
+    hello.extend(hello_frames(link))
+    return hello
+}
+
+fn client_on(link: Link, host: str, port: i64, options: Options): Client {
     const authority = if options.authority.len > 0 { options.authority.copy() } else { "{host}:{port}" }
-    return Client { link: link, metadata: options.metadata.copy(), authority: authority, tls: options.tls }
+    return Client { link: link.copy(), metadata: options.metadata.copy(), authority: authority, tls: options.tls }
 }
 
 /// Whether `e`, an error of `listen` or `Server.serve`, is a time limit that passed. A call's
@@ -338,13 +451,15 @@ pub struct Call {
     /// its status if it ended otherwise, or if the call ran past its time limit.
     pub async fn next(self): Result<List<u8>?, Status> {
         while true {
-            var message = self.take_message()
+            var back = List<u8>.new()
+            var message = self.take_message(mut back)
+            self.link.write_later(back)
             if message != None {
                 return Ok(take_out(mut message))
             }
             if self.state.lock().reset_needed {
                 self.state.lock().reset_needed = false
-                _ = await self.link.conn.write_bytes(frame(RST_STREAM, 0, self.id, be32(8)))
+                _ = await self.link.conn.write_bytes(reset_frame(self.id, 8))
             }
             if self.state.lock().done {
                 if const s = self.state.lock().ended() {
@@ -357,17 +472,61 @@ pub struct Call {
                 const left = self.deadline_ms - time.now_ms()
                 if left <= 0 {
                     await self.cancel()
-                    return Err(status(DEADLINE_EXCEEDED, "the call ran past its time limit"))
+                    return Err(past_limit())
                 }
                 match await self.events.receive_timeout(left) {
                     Ok(e) => event = e,
                     Err(_) => {
                         await self.cancel()
-                        return Err(status(DEADLINE_EXCEEDED, "the call ran past its time limit"))
+                        return Err(past_limit())
                     }
                 }
             } else {
                 event = await self.events.receive()
+            }
+            if event == None {
+                self.end_with(status(UNAVAILABLE, self.link.why()))
+            } else {
+                self.take(take_out(mut event)!)
+            }
+        }
+        return Ok(None)
+    }
+
+    /// `next` for code that is not async, on a call of a client from `connect_blocking`.
+    @blocking
+    pub fn next_blocking(self): Result<List<u8>?, Status> {
+        while true {
+            var back = List<u8>.new()
+            var message = self.take_message(mut back)
+            if back.len > 0 {
+                // A connection that drops here fails the call through its reader.
+                _ = self.link.send_now(back)
+            }
+            if message != None {
+                return Ok(take_out(mut message))
+            }
+            if self.state.lock().reset_needed {
+                self.state.lock().reset_needed = false
+                _ = self.link.send_now(reset_frame(self.id, 8))
+            }
+            if self.state.lock().done {
+                if const s = self.state.lock().ended() {
+                    return Err(s)
+                }
+                return Ok(None)
+            }
+            var event: Event? = None
+            if self.deadline_ms > 0 {
+                match self.events.ch.receive_timeout_blocking(self.deadline_ms - time.now_ms()) {
+                    Ok(e) => event = e,
+                    Err(_) => {
+                        self.cancel_blocking()
+                        return Err(past_limit())
+                    }
+                }
+            } else {
+                event = self.events.ch.receive_blocking()
             }
             if event == None {
                 self.end_with(status(UNAVAILABLE, self.link.why()))
@@ -403,7 +562,20 @@ pub struct Call {
         }
         self.finish()
         if !was_done {
-            _ = await self.link.conn.write_bytes(frame(RST_STREAM, 0, self.id, be32(8)))
+            _ = await self.link.conn.write_bytes(reset_frame(self.id, 8))
+        }
+    }
+
+    /// `cancel` for code that is not async.
+    @blocking
+    pub fn cancel_blocking(self) {
+        const was_done = self.state.lock().done
+        if !was_done {
+            self.end_with(status(CANCELLED, "the call was cancelled"))
+        }
+        self.finish()
+        if !was_done {
+            _ = self.link.send_now(reset_frame(self.id, 8))
         }
     }
 
@@ -440,15 +612,58 @@ pub struct Call {
         return await self.one_reply()
     }
 
+    /// `send` for code that is not async. One thread sends at a time.
+    @blocking
+    pub fn send_blocking(self, message: [u8]): Result<void, Status> {
+        return self.send_message_blocking(message, false)
+    }
+
+    /// `close_send` for code that is not async.
+    @blocking
+    pub fn close_send_blocking(self): Result<void, Status> {
+        if self.state.lock().sent_end {
+            return
+        }
+        if const e = self.refused() {
+            return Err(e)
+        }
+        return self.link.send_data_blocking(self.id, [], true, self.events, self.deadline_ms)
+    }
+
+    /// `close_and_receive` for code that is not async.
+    @blocking
+    pub fn close_and_receive_blocking(self): Result<List<u8>, Status> {
+        if const e = self.close_send_blocking().err() {
+            if e.code == DEADLINE_EXCEEDED {
+                return Err(e)
+            }
+        }
+        return self.one_reply_blocking()
+    }
+
+    /// `one_reply` for a worker thread.
+    @blocking
+    fn one_reply_blocking(self): Result<List<u8>, Status> {
+        var first = self.next_blocking()?
+        if first == None {
+            return Err(no_message())
+        }
+        if self.next_blocking()? != None {
+            self.cancel_blocking()
+            return Err(two_messages())
+        }
+        return take_out(mut first)!
+    }
+
     /// The one message of a call that should have one.
     async fn one_reply(self): Result<List<u8>, Status> {
         var first = await self.next()?
         if first == None {
-            return Err(status(INTERNAL, "the server ended the call without a message"))
+            return Err(no_message())
         }
         if await self.next()? != None {
             await self.cancel()
-            return Err(status(INTERNAL, "the server sent more than one message to a call that takes one"))
+            return Err(two_messages())
         }
         return take_out(mut first)!
     }
@@ -465,7 +680,7 @@ pub struct Call {
             return Some(status(FAILED_PRECONDITION, "the server has ended the call"))
         }
         if self.deadline_ms > 0 && time.now_ms() >= self.deadline_ms {
-            return Some(status(DEADLINE_EXCEEDED, "the call ran past its time limit"))
+            return Some(past_limit())
         }
         return None
     }
@@ -477,11 +692,7 @@ pub struct Call {
             }
             return Err(e)
         }
-        var body = List<u8>.with_capacity(message.len + 5)
-        body.push(0)
-        body.extend(be32(message.len))
-        body.extend(message)
-        const sent = await self.link.send_data(self.id, body, end, self.events, self.deadline_ms)
+        const sent = await self.link.send_data(self.id, framed(message), end, self.events, self.deadline_ms)
         if const e = sent.err() {
             if e.code == DEADLINE_EXCEEDED {
                 await self.cancel()
@@ -491,9 +702,25 @@ pub struct Call {
         return
     }
 
-    /// A whole message from what has arrived, if there is one, giving its room back to the
-    /// server. A message the call cannot take ends it.
-    fn take_message(self): List<u8>? {
+    /// `send_message` for a worker thread.
+    @blocking
+    fn send_message_blocking(self, message: [u8], end: bool): Result<void, Status> {
+        var wrong = self.refused()
+        if wrong == None {
+            wrong = self.link.send_data_blocking(self.id, framed(message), end, self.events, self.deadline_ms).err()
+        }
+        if const e = wrong {
+            if e.code == DEADLINE_EXCEEDED {
+                self.cancel_blocking()
+            }
+            return Err(e.copy())
+        }
+        return
+    }
+
+    /// A whole message from what has arrived, if there is one; `back` is what then goes to the
+    /// server, to give it its room again. A message the call cannot take ends it.
+    fn take_message(self, mut back: List<u8>): List<u8>? {
         var bad = take_out(mut self.state.lock().problem)
         if bad != None {
             self.abort(take_out(mut bad)!)
@@ -504,7 +731,7 @@ pub struct Call {
         }
         const counted = self.state.lock().counted
         self.state.lock().counted = 0
-        self.link.release(self.id, counted)
+        back = self.link.release(self.id, counted)
         return Some(self.state.lock().ready.remove(0))
     }
 
@@ -565,6 +792,27 @@ pub struct Call {
         self.state.lock().forgotten = true
         self.link.forget(self.id)
     }
+}
+
+/// A message as gRPC sends it: that it is not compressed, and its length, before it.
+fn framed(message: [u8]): List<u8> {
+    var body = List<u8>.with_capacity(message.len + 5)
+    body.push(0)
+    body.extend(be32(message.len))
+    body.extend(message)
+    return body
+}
+
+fn past_limit(): Status {
+    return status(DEADLINE_EXCEEDED, "the call ran past its time limit")
+}
+
+fn no_message(): Status {
+    return status(INTERNAL, "the server ended the call without a message")
+}
+
+fn two_messages(): Status {
+    return status(INTERNAL, "the server sent more than one message to a call that takes one")
 }
 
 struct CallState {
@@ -835,7 +1083,7 @@ pub struct Receiver {
             if self.state.lock().ready.len > 0 {
                 const counted = self.state.lock().counted
                 self.state.lock().counted = 0
-                self.link.release(self.id, counted)
+                self.link.write_later(self.link.release(self.id, counted))
                 return Ok(Some(self.state.lock().ready.remove(0)))
             }
             if self.state.lock().done {
@@ -897,11 +1145,7 @@ pub struct Sender {
             self.state.lock().headers_seen = true
             await self.link.send_headers(self.id, reply_headers(), false)?
         }
-        var body = List<u8>.with_capacity(message.len + 5)
-        body.push(0)
-        body.extend(be32(message.len))
-        body.extend(message)
-        return await self.link.send_data(self.id, body, false, self.events, 0)
+        return await self.link.send_data(self.id, framed(message), false, self.events, 0)
     }
 }
 
@@ -1066,7 +1310,7 @@ async fn answer(link: Link, r: shared Routes, id: i64, events: Inbox) {
                     Data(end, _) => {
                         const counted = state.lock().counted
                         state.lock().counted = 0
-                        link.release(id, counted)
+                        link.write_later(link.release(id, counted))
                         if state.lock().skipping {
                             _ = await link.conn.write_bytes(frame(RST_STREAM, 0, id, be32(11)))
                             link.forget(id)
@@ -1124,12 +1368,8 @@ async fn answer(link: Link, r: shared Routes, id: i64, events: Inbox) {
 
 /// Answers a call with one message and `OK`.
 async fn reply_one(link: Link, id: i64, events: Inbox, reply: [u8]) {
-    var b = List<u8>.with_capacity(reply.len + 5)
-    b.push(0)
-    b.extend(be32(reply.len))
-    b.extend(reply)
     if (await link.send_headers(id, reply_headers(), false)).is_ok() {
-        if (await link.send_data(id, b, false, events, 0)).is_ok() {
+        if (await link.send_data(id, framed(reply), false, events, 0)).is_ok() {
             await end_call(link, id, true, Status { code: OK })
             return
         }
@@ -1244,6 +1484,10 @@ struct Link {
     state: Mutex<LinkState>
     /// One token: who holds it may open a stream.
     opening: Channel<bool>
+    /// Held while a worker thread writes, so that each write goes out whole.
+    writing: Mutex<bool>
+    /// Whether it is used from threads (`connect_blocking`), and not from async code.
+    threads: bool
     server: bool
     window: i64
     connection_window: i64
@@ -1289,13 +1533,13 @@ struct Link {
         _ = self.state.lock().unacked.remove(id)
     }
 
-    /// Gives back `n` bytes of window that a stream's reader has taken, once enough have
-    /// gathered to be worth a frame.
-    fn release(self, id: i64, n: i64) {
-        if n <= 0 {
-            return
-        }
+    /// The frames that give back `n` bytes of window that a stream's reader has taken, once
+    /// enough have gathered to be worth one; often none.
+    fn release(self, id: i64, n: i64): List<u8> {
         var out = List<u8>.new()
+        if n <= 0 {
+            return out
+        }
         self.state.lock().connection_unacked += n
         if self.state.lock().connection_unacked >= self.connection_window / 2 {
             out.extend(window_update(0, self.state.lock().connection_unacked))
@@ -1311,12 +1555,36 @@ struct Link {
                 self.state.lock().unacked[id] = now
             }
         }
-        if out.len > 0 {
-            self.conn.write_bytes(out).detach()
+        return out
+    }
+
+    /// Writes from async code without waiting for it; nothing when there is nothing.
+    fn write_later(self, data: [u8]) {
+        if data.len > 0 {
+            self.conn.write_bytes(data).detach()
         }
     }
 
+    /// Writes from a worker thread, all of it before another thread's.
+    @blocking
+    fn send_now(self, data: [u8]): Result<void, Status> {
+        var wrong: Error? = None
+        write_whole(mut self.writing.lock(), self.conn, data, mut wrong)
+        if const e = wrong {
+            return Err(unavailable(e))
+        }
+        return
+    }
+
     async fn send_headers(self, id: i64, fields: List<Header>, end: bool): Result<void, Status> {
+        if const e = (await self.conn.write_bytes(self.header_frames(id, fields, end))).err() {
+            return Err(unavailable(e))
+        }
+        return
+    }
+
+    /// A header block, in frames no larger than the other side takes.
+    fn header_frames(self, id: i64, fields: [Header], end: bool): List<u8> {
         const block = encode_headers(fields)
         const most = self.state.lock().peer_max_frame
         var out = List<u8>.new()
@@ -1333,10 +1601,7 @@ struct Link {
             at += n
             first = false
         }
-        if const e = (await self.conn.write_bytes(out)).err() {
-            return Err(unavailable(e))
-        }
-        return
+        return out
     }
 
     /// Sends `body` on a stream as the other side's windows allow, waiting for room on the
@@ -1345,58 +1610,17 @@ struct Link {
     async fn send_data(self, id: i64, body: List<u8>, end: bool, events: Inbox, deadline_ms: i64): Result<void, Status> {
         var at = 0
         while at < body.len || (at == 0 && body.len == 0) {
-            if self.state.lock().failed.len > 0 {
-                return Err(status(UNAVAILABLE, self.why()))
-            }
-            if !self.state.lock().streams.contains(id) {
-                const code = events.state.lock().reset_code
-                if code == 8 {
-                    return Err(status(CANCELLED, "the other side cancelled the call"))
-                }
-                if code == 0 {
-                    return Err(status(CANCELLED, "the other side has ended the call and reads no more of it; a client's next gives the call's status"))
-                }
-                if code >= 0 {
-                    return Err(reset_status(code))
-                }
-                return Err(status(CANCELLED, "the call ended before its message was sent"))
-            }
-            const stream_room = self.state.lock().send_windows.get(id) ?? 0
-            const conn_room = self.state.lock().connection_send
-            var n = body.len - at
-            if n > stream_room {
-                n = stream_room
-            }
-            if n > conn_room {
-                n = conn_room
-            }
-            const most = self.state.lock().peer_max_frame
-            if n > most {
-                n = most
-            }
-            if n <= 0 && body.len > 0 {
+            const n = self.room_for(id, body.len - at, events)?
+            if n == 0 && body.len > 0 {
                 if deadline_ms > 0 {
-                    const left = deadline_ms - time.now_ms()
-                    if left <= 0 {
-                        return Err(status(DEADLINE_EXCEEDED, "the call ran past its time limit"))
+                    match await events.room.receive_timeout(deadline_ms - time.now_ms()) {
+                        Ok(token) => self.woken(token, events)?,
+                        Err(_) => return Err(past_limit()),
                     }
-                    match await events.room.receive_timeout(left) {
-                        Ok(token) => {
-                            if token == None {
-                                return Err(status(UNAVAILABLE, self.why()))
-                            }
-                        }
-                        Err(_) => return Err(status(DEADLINE_EXCEEDED, "the call ran past its time limit")),
-                    }
-                } else if await events.room.receive() == None {
-                    return Err(status(UNAVAILABLE, self.why()))
+                } else {
+                    self.woken(await events.room.receive(), events)?
                 }
-                events.state.lock().woken = false
                 continue
-            }
-            self.state.lock().connection_send -= n
-            if const w = self.state.lock().send_windows.get(id) {
-                self.state.lock().send_windows[id] = w - n
             }
             const last = at + n == body.len
             const piece = frame(DATA, if last && end { 1 } else { 0 }, id, body[at..at + n])
@@ -1411,6 +1635,70 @@ struct Link {
         if end {
             events.state.lock().sent_end = true
         }
+        return
+    }
+
+    /// `send_data` for a worker thread.
+    @blocking
+    fn send_data_blocking(self, id: i64, body: [u8], end: bool, events: Inbox, deadline_ms: i64): Result<void, Status> {
+        var at = 0
+        while at < body.len || (at == 0 && body.len == 0) {
+            const n = self.room_for(id, body.len - at, events)?
+            if n == 0 && body.len > 0 {
+                if deadline_ms > 0 {
+                    match events.room.receive_timeout_blocking(deadline_ms - time.now_ms()) {
+                        Ok(token) => self.woken(token, events)?,
+                        Err(_) => return Err(past_limit()),
+                    }
+                } else {
+                    self.woken(events.room.receive_blocking(), events)?
+                }
+                continue
+            }
+            const last = at + n == body.len
+            self.send_now(frame(DATA, if last && end { 1 } else { 0 }, id, body[at..at + n]))?
+            at += n
+            if body.len == 0 {
+                break
+            }
+        }
+        if end {
+            events.state.lock().sent_end = true
+        }
+        return
+    }
+
+    /// How many of `left` bytes may go out on a stream now, in one frame, which then count as
+    /// sent; 0 when the other side has no room. The stream or the connection having ended is a
+    /// status.
+    fn room_for(self, id: i64, left: i64, events: Inbox): Result<i64, Status> {
+        if self.state.lock().failed.len > 0 {
+            return Err(status(UNAVAILABLE, self.why()))
+        }
+        const room = claim(mut self.state.lock(), id, left)
+        if room >= 0 {
+            return room
+        }
+        const code = events.state.lock().reset_code
+        if code == 8 {
+            return Err(status(CANCELLED, "the other side cancelled the call"))
+        }
+        if code == 0 {
+            return Err(status(CANCELLED, "the other side has ended the call and reads no more of it; a client's next gives the call's status"))
+        }
+        if code >= 0 {
+            return Err(reset_status(code))
+        }
+        return Err(status(CANCELLED, "the call ended before its message was sent"))
+    }
+
+    /// The stream's sender was woken to look for room again, or with no token the connection
+    /// has ended.
+    fn woken(self, token: bool?, events: Inbox): Result<void, Status> {
+        if token == None {
+            return Err(status(UNAVAILABLE, self.why()))
+        }
+        events.state.lock().woken = false
         return
     }
 
@@ -1449,6 +1737,36 @@ struct Link {
     }
 }
 
+/// Takes room for up to `left` bytes on a stream; -1 when the stream has ended.
+fn claim(mut st: LinkState, id: i64, left: i64): i64 {
+    if !st.streams.contains(id) {
+        return -1
+    }
+    const stream_room = st.send_windows.get(id) ?? 0
+    var n = left
+    for most in [stream_room, st.connection_send, st.peer_max_frame] {
+        if n > most {
+            n = most
+        }
+    }
+    if n <= 0 {
+        return 0
+    }
+    st.connection_send -= n
+    st.send_windows[id] = stream_room - n
+    return n
+}
+
+/// Writes while the place for it is held.
+@blocking
+fn write_whole(mut held: bool, conn: net.Conn, data: [u8], mut wrong: Error?) {
+    held = true
+    if const e = conn.write_bytes_blocking(data).err() {
+        wrong = e
+    }
+    held = false
+}
+
 fn new_link(conn: net.Conn, server: bool, window: i64, connection_window: i64, max_frame: i64, max_message: i64): Link {
     var mf = max_frame
     if mf < 16384 {
@@ -1467,7 +1785,7 @@ fn new_link(conn: net.Conn, server: bool, window: i64, connection_window: i64, m
     if server {
         st.next_id = 2
     }
-    return Link { conn: conn.copy(), state: Mutex.new(st), opening: opening, server: server, window: w, connection_window: if connection_window > 65535 { connection_window } else { 65535 }, max_frame: mf, max_message: max_message }
+    return Link { conn: conn.copy(), state: Mutex.new(st), opening: opening, writing: Mutex.new(false), threads: false, server: server, window: w, connection_window: if connection_window > 65535 { connection_window } else { 65535 }, max_frame: mf, max_message: max_message }
 }
 
 fn hello_frames(link: Link): List<u8> {
@@ -1504,6 +1822,11 @@ fn frame(kind: i64, flags: i64, id: i64, payload: [u8]): List<u8> {
     return out
 }
 
+/// Ends a stream from this side, with HTTP/2's code for why.
+fn reset_frame(id: i64, code: i64): List<u8> {
+    return frame(RST_STREAM, 0, id, be32(code))
+}
+
 fn be32(v: i64): List<u8> {
     return [((v >> 24) & 255) as u8, ((v >> 16) & 255) as u8, ((v >> 8) & 255) as u8, (v & 255) as u8]
 }
@@ -1516,58 +1839,67 @@ fn get_be(b: [u8], at: i64, n: i64): i64 {
     return v
 }
 
-/// Reads the connection's frames until it ends, handing each stream's to its channel. A
-/// server's reader gives the streams the client opens to `accepted`.
-async fn read_frames(link: Link, accepted: Channel<Accepted>?) {
-    var buf = List<u8>.new()
-    var at = 0
-    var hpack = Hpack {}
-    var block = List<u8>.new()
-    var block_id = 0
-    var block_end = false
-    var in_block = false
-    var why: String = "the connection closed"
-    var preface_left = if link.server { 24 } else { 0 }
-    var ok = true
-    while ok {
-        if preface_left > 0 && buf.len - at >= 24 {
+/// What reading a connection's frames has come to: the bytes not yet made out, and the header
+/// block being put together. `take` is given what arrives, by `read_frames` or, on a thread, by
+/// `read_frames_blocking`.
+struct Frames {
+    buf: List<u8> = List<u8>.new()
+    at: i64 = 0
+    hpack: Hpack = Hpack {}
+    block: List<u8> = List<u8>.new()
+    block_id: i64 = 0
+    block_end: bool = false
+    in_block: bool = false
+    /// What is left of the client's preface, on a server.
+    preface_left: i64 = 0
+    ok: bool = true
+    why: String = "the connection closed"
+
+    /// Takes more of what arrived, handing each whole frame to its stream, and gives what goes
+    /// back at once: acknowledgements, and room. Once `ok` is false the other side broke the
+    /// protocol, as `why` says.
+    fn take(mut self, link: Link, accepted: Channel<Accepted>?, data: [u8]): List<u8> {
+        var back = List<u8>.new()
+        self.buf.extend(data)
+        if self.preface_left > 0 && self.buf.len - self.at >= 24 {
             var head = List<u8>.new()
-            head.extend(buf[at..at + 24])
+            head.extend(self.buf[self.at..self.at + 24])
             if head != PREFACE.bytes().to_list() {
-                why = "the client did not start with HTTP/2's preface"
-                break
+                self.why = "the client did not start with HTTP/2's preface"
+                self.ok = false
+                return back
             }
-            at += 24
-            preface_left = 0
+            self.at += 24
+            self.preface_left = 0
         }
-        while preface_left == 0 && buf.len - at >= 9 {
-            const len = get_be(buf, at, 3)
+        while self.preface_left == 0 && self.buf.len - self.at >= 9 {
+            const len = get_be(self.buf, self.at, 3)
             if len > link.max_frame {
-                why = "a frame of {len} bytes is larger than the {link.max_frame} allowed"
-                ok = false
+                self.why = "a frame of {len} bytes is larger than the {link.max_frame} allowed"
+                self.ok = false
                 break
             }
-            if buf.len - at < 9 + len {
+            if self.buf.len - self.at < 9 + len {
                 break
             }
-            const kind = buf[at + 3] as i64
-            const flags = buf[at + 4] as i64
-            const id = get_be(buf, at + 5, 4) & 2147483647
-            const start = at + 9
-            at += 9 + len
-            if in_block && kind != CONTINUATION {
-                why = "a header block was interrupted"
-                ok = false
+            const kind = self.buf[self.at + 3] as i64
+            const flags = self.buf[self.at + 4] as i64
+            const id = get_be(self.buf, self.at + 5, 4) & 2147483647
+            const start = self.at + 9
+            self.at += 9 + len
+            if self.in_block && kind != CONTINUATION {
+                self.why = "a header self.block was interrupted"
+                self.ok = false
                 break
             }
             if kind == DATA {
                 var from = start
                 var to = start + len
                 if flags & 8 != 0 {
-                    const pad = if len > 0 { buf[start] as i64 } else { 0 }
+                    const pad = if len > 0 { self.buf[start] as i64 } else { 0 }
                     if len < 1 + pad {
-                        why = "a DATA frame's padding is longer than the frame"
-                        ok = false
+                        self.why = "a DATA frame's padding is longer than the frame"
+                        self.ok = false
                         break
                     }
                     from = start + 1
@@ -1576,14 +1908,14 @@ async fn read_frames(link: Link, accepted: Channel<Accepted>?) {
                 match link.inbox(id) {
                     Some(ib) => {
                         const before = ib.state.lock().ready.len
-                        ib.state.lock().feed(buf[from..to], len, link.max_message)
+                        ib.state.lock().feed(self.buf[from..to], len, link.max_message)
                         const after = ib.state.lock().ready.len
-                        // Room goes back at once while no whole message waits to be taken, so a
+                        // Room goes back self.at once while no whole message waits to be taken, so a
                         // message larger than the window can arrive; then not until it is taken.
                         if after == 0 {
                             const c = ib.state.lock().counted
                             ib.state.lock().counted = 0
-                            link.release(id, c)
+                            back.extend(link.release(id, c))
                         }
                         // The call only needs waking when there is something new for it: a whole
                         // message, the end, or a message it refused.
@@ -1595,13 +1927,13 @@ async fn read_frames(link: Link, accepted: Channel<Accepted>?) {
                     None => {
                         if len > 0 {
                             // A stream already done: give the connection's room straight back.
-                            _ = await link.conn.write_bytes(window_update(0, len))
+                            back.extend(window_update(0, len))
                         }
                     }
                 }
             } else {
                 var p = List<u8>.new()
-                p.extend(buf[start..start + len])
+                p.extend(self.buf[start..start + len])
                 if kind == HEADERS || kind == CONTINUATION {
                     if kind == HEADERS {
                         var hstart = 0
@@ -1615,45 +1947,45 @@ async fn read_frames(link: Link, accepted: Channel<Accepted>?) {
                             hstart += 5
                         }
                         if end < hstart {
-                            why = "a HEADERS frame is shorter than its padding"
-                            ok = false
+                            self.why = "a HEADERS frame is shorter than its padding"
+                            self.ok = false
                             break
                         }
-                        block.clear()
-                        block.extend(p[hstart..end])
-                        block_id = id
-                        block_end = flags & 1 != 0
+                        self.block.clear()
+                        self.block.extend(p[hstart..end])
+                        self.block_id = id
+                        self.block_end = flags & 1 != 0
                     } else {
-                        if !in_block || id != block_id {
-                            why = "a CONTINUATION frame came with no header block to continue"
-                            ok = false
+                        if !self.in_block || id != self.block_id {
+                            self.why = "a CONTINUATION frame came with no header self.block to continue"
+                            self.ok = false
                             break
                         }
-                        block.extend(p)
+                        self.block.extend(p)
                     }
-                    in_block = flags & 4 == 0
-                    if !in_block {
-                        match hpack.decode(block) {
+                    self.in_block = flags & 4 == 0
+                    if !self.in_block {
+                        match self.hpack.decode(self.block) {
                             Ok(fields) => {
-                                const known = link.state.lock().streams.contains(block_id)
-                                const newer = block_id > link.state.lock().last_peer_id
-                                if link.server && !known && newer && block_id % 2 == 1 {
-                                    link.state.lock().last_peer_id = block_id
+                                const known = link.state.lock().streams.contains(self.block_id)
+                                const newer = self.block_id > link.state.lock().last_peer_id
+                                if link.server && !known && newer && self.block_id % 2 == 1 {
+                                    link.state.lock().last_peer_id = self.block_id
                                     const ch = new_inbox()
-                                    link.state.lock().streams[block_id] = ch.copy()
+                                    link.state.lock().streams[self.block_id] = ch.copy()
                                     const w = link.state.lock().peer_window
-                                    link.state.lock().send_windows[block_id] = w
+                                    link.state.lock().send_windows[self.block_id] = w
                                     if const a = accepted {
-                                        a.send(Accepted { id: block_id, events: ch.copy() })
+                                        a.send(Accepted { id: self.block_id, events: ch.copy() })
                                     }
                                 }
-                                if const ch = link.inbox(block_id) {
-                                    ch.send(Event.Headers(fields, block_end))
+                                if const ch = link.inbox(self.block_id) {
+                                    ch.send(Event.Headers(fields, self.block_end))
                                 }
                             }
                             Err(e) => {
-                                why = "a header block could not be read: {e.message}"
-                                ok = false
+                                self.why = "a header self.block could not be read: {e.message}"
+                                self.ok = false
                                 break
                             }
                         }
@@ -1690,11 +2022,11 @@ async fn read_frames(link: Link, accepted: Channel<Accepted>?) {
                             }
                             i += 6
                         }
-                        _ = await link.conn.write_bytes(frame(SETTINGS, 1, 0, []))
+                        back.extend(frame(SETTINGS, 1, 0, []))
                     }
                 } else if kind == PING {
                     if flags & 1 == 0 {
-                        _ = await link.conn.write_bytes(frame(PING, 1, 0, p))
+                        back.extend(frame(PING, 1, 0, p))
                     }
                 } else if kind == GOAWAY {
                     const last = if p.len >= 4 { get_be(p, 0, 4) & 2147483647 } else { 0 }
@@ -1724,36 +2056,75 @@ async fn read_frames(link: Link, accepted: Channel<Accepted>?) {
                 }
             }
         }
-        if !ok {
-            break
+        if !self.ok {
+            return back
         }
-        if at == buf.len {
-            buf.clear()
-            at = 0
-        } else if at > 1048576 {
+        if self.at == self.buf.len {
+            self.buf.clear()
+            self.at = 0
+        } else if self.at > 1048576 {
             var rest = List<u8>.new()
-            rest.extend(buf[at..buf.len])
-            buf = rest
-            at = 0
+            rest.extend(self.buf[self.at..self.buf.len])
+            self.buf = rest
+            self.at = 0
         }
+        return back
+    }
+}
+
+/// Reads the connection's frames until it ends, handing each stream's to its channel. A
+/// server's reader gives the streams the client opens to `accepted`.
+async fn read_frames(link: Link, accepted: Channel<Accepted>?) {
+    var f = Frames { preface_left: if link.server { 24 } else { 0 } }
+    while f.ok {
         match await link.conn.read(1048576) {
             Ok(data) => {
                 if data.len == 0 {
                     break
                 }
-                buf.extend(data)
+                const back = f.take(link, accepted, data)
+                if back.len > 0 {
+                    _ = await link.conn.write_bytes(back)
+                }
             }
             Err(e) => {
-                why = e.message.copy()
+                f.why = e.message.copy()
                 break
             }
         }
     }
-    link.fail(why)
+    link.fail(f.why)
     if const a = accepted {
         a.close()
     }
-    if !ok {
+    if !f.ok {
+        link.conn.copy().close()
+    }
+}
+
+/// `read_frames` for a client used from threads, on one of its own.
+@blocking
+fn read_frames_blocking(link: Link) {
+    var f = Frames {}
+    while f.ok {
+        match link.conn.read_blocking(1048576) {
+            Ok(data) => {
+                if data.len == 0 {
+                    break
+                }
+                const back = f.take(link, None, data)
+                if back.len > 0 {
+                    _ = link.send_now(back)
+                }
+            }
+            Err(e) => {
+                f.why = e.message.copy()
+                break
+            }
+        }
+    }
+    link.fail(f.why)
+    if !f.ok {
         link.conn.copy().close()
     }
 }

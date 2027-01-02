@@ -19,6 +19,8 @@ A pull request that a program could notice adds a line under "Unreleased".
   editor's text does from a highlighter, for far less than a `Span` for each piece.
 - A `ui` `Text` on one line can be cut short before its last characters, `keeps_end: n`, as a path
   that keeps its last part whole; `text.Options` has `keep_end` for it.
+- `grpc` calls from threads: `grpc.connect_blocking`, and a `_blocking` version of each call on
+  a `Client` and a `Call`.
 
 ## 0.2.0
 
