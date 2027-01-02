@@ -340,6 +340,45 @@ fn macho_build_version(bytes: &[u8]) -> Option<(u32, String)> {
     None
 }
 
+/// A program with a window, built for the simulator: everything `ui` says to UIKit goes through
+/// Xcode's compiler. §19/target-ios
+#[test]
+fn ios_window_builds() {
+    let has_sdk = Command::new("xcrun").args(["--sdk", "iphonesimulator", "--show-sdk-path"]).output().map(|o| o.status.success()).unwrap_or(false);
+    if !has_sdk {
+        skipped!("no Xcode with the iOS simulator's SDK (xcrun --sdk iphonesimulator)");
+        return;
+    }
+    let dir = scratch("ios-window");
+    std::fs::write(dir.join("window.uni"), IOS_WINDOW).unwrap();
+    let triple = if cfg!(target_arch = "x86_64") { "x86_64-apple-ios-sim" } else { "aarch64-apple-ios-sim" };
+    let out = uni_in(&dir, &["build", "--target", triple, "window.uni", "-o", "window"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(macho_build_version(&std::fs::read(dir.join("window")).unwrap()), Some((7, "16.0".to_string())));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const IOS_WINDOW: &str = "@experimental import ui
+
+struct App implements ui.Component {
+    @state name: String = \"\"
+
+    fn view(self): ui.View<App> {
+        return Window(\"Names\") {
+            Column(padding: 20, gap: 12) {
+                TextField(self.name, on_change: (mut me, t) => me.name = t.copy(), label: \"Name\")
+                Text(\"Hello, {self.name}\")
+                Button(\"Clear\", on_click: (mut me) => me.name = \"\")
+            }
+        }
+    }
+}
+
+fn main() {
+    ui.run(App {})
+}
+";
+
 /// `--target aarch64-apple-ios-sim` (or x86_64 on an Intel Mac): programs built with Xcode's
 /// clang for the simulator, for iOS 16 and later, and run on it when `UNI_IOS_SIMULATOR` names
 /// a booted device (`booted`, or its UDID): what iOS does not allow is an error there. On
