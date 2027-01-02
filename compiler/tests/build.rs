@@ -1041,9 +1041,21 @@ fn android_app_on_a_device() {
 const TLS_ECHO: &str = "import io
 import net
 
+fn told(what: str) {
+    print(what)
+    io.flush()
+}
+
 // Sends back what each connection sends, until it has finished.
 async fn answer(own l: net.Listener, own plain: net.Conn) {
-    const c = (await l.handshake(plain)).ok() ?? return
+    const c = match await l.handshake(plain) {
+        Ok(c) => c,
+        Err(e) => {
+            told(\"refused: {e.message}\")
+            return
+        }
+    }
+    told(\"connected\")
     while true {
         const got = (await c.read()).ok() ?? return
         if got.len == 0 || (await c.write_bytes(got)).err() != None {
@@ -1055,8 +1067,7 @@ async fn answer(own l: net.Listener, own plain: net.Conn) {
 
 async fn main(): Result<void> {
     const l = net.listen_tls(\"127.0.0.1\", 0, \"compiler/tests/tls/cert.pem\", \"compiler/tests/tls/key.pem\", alpn: \"two\")?
-    print(\"port {l.port}\")
-    io.flush()
+    told(\"port {l.port}\")
     while true {
         if const c = (await l.accept_plain()).ok() {
             answer(l.copy(), c).detach()
@@ -1075,7 +1086,7 @@ import os
 // What a connection to the test's server comes to: what it sent back, or why there was none.
 async fn attempt(host: str, ca_file: str, text: str, verify: bool = true): Result<String> {
     const port = i64.parse(os.args()[1]).ok() ?? 0
-    const plain = (await net.connect(\"127.0.0.1\", port, 5000)?).with_timeout(20000)
+    const plain = (await net.connect(os.args()[2], port, 5000)?).with_timeout(20000)
     match await net.start_tls(plain, host, verify: verify, ca_file: ca_file, alpn: \"one,two\") {
         Ok(c) => {
             const sending = send(c.copy(), text.copy())
@@ -1150,12 +1161,17 @@ fn android_tls_on_a_device() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let mut server = Command::new(&server).current_dir(root()).stdout(std::process::Stdio::piped()).spawn().unwrap();
     let mut line = String::new();
-    std::io::BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let mut told = std::io::BufReader::new(server.stdout.take().unwrap());
+    told.read_line(&mut line).unwrap();
     let port = line.trim().strip_prefix("port ").expect("the server's port").to_string();
+    // An emulator has this machine's own address as 10.0.2.2; a phone reaches it through adb.
     let over = format!("tcp:{}", port);
-    adb(&["reverse", &over, &over]);
+    let emulator = adb(&["shell", "getprop", "ro.kernel.qemu"]).trim() == "1";
+    if !emulator {
+        adb(&["reverse", &over, &over]);
+    }
 
-    let project = android_project_of(&dir, ANDROID_TLS, &format!("[\"{}\"]", port));
+    let project = android_project_of(&dir, ANDROID_TLS, &format!("[\"{}\", \"{}\"]", port, if emulator { "10.0.2.2" } else { "127.0.0.1" }));
     std::fs::copy(root().join("compiler/tests/tls/cert.pem"), project.join("assets/notes/cert.pem")).unwrap();
     let triple = if adb(&["shell", "getprop", "ro.product.cpu.abi"]).trim() == "x86_64" { "x86_64-linux-android" } else { "aarch64-linux-android" };
     let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "notes", "--app", "--target", triple]).current_dir(&dir).env("ANDROID_USER_HOME", dir.join("android-home")).output().unwrap();
@@ -1175,6 +1191,8 @@ fn android_tls_on_a_device() {
     }
     let _ = server.kill();
     let _ = server.wait();
+    let mut served = String::new();
+    let _ = std::io::Read::read_to_string(&mut told, &mut served);
     let _ = Command::new("adb").args(["reverse", "--remove", &over]).output();
     let lines: Vec<&str> = log.lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with("---------")).collect();
     println!("{}", lines.join("\n"));
@@ -1189,7 +1207,7 @@ fn android_tls_on_a_device() {
         "a lot: true",
         "one after another: 40",
     ];
-    assert!(lines.len() == want.len() + 2 && lines[..want.len()] == want && lines[want.len() + 1] == "done", "the app said:\n{}\nand the device:\n{}", log, device());
+    assert!(lines.len() == want.len() + 2 && lines[..want.len()] == want && lines[want.len() + 1] == "done", "the app said:\n{}\nthe server:\n{}\nand the device:\n{}", log, served, device());
     // The internet may be out of the device's reach, but what it reaches is trusted.
     let internet = lines[want.len()];
     assert!(internet.starts_with("internet: ") && !internet.contains("certificate"), "{}\n{}", internet, device());
