@@ -2,7 +2,8 @@
 // What an app says of the controls it draws itself: a `Pressable` told to be a button, a
 // switch or a tab is announced as one, with whether it is on or chosen and what it is set to;
 // a text can be a heading with a level; a row of segments is an element of its own; and a
-// focus group is one stop for Tab, with the arrow keys moving inside it.
+// focus group is one stop for Tab, with the arrow keys moving inside it; the buttons in a pressable card
+// are read after it, each by itself, and press.
 @experimental import ui
 @experimental import ui.testing
 
@@ -101,4 +102,32 @@ test "a focus group is one stop for Tab, and the arrow keys move inside it" {
     print("left of it: {segment(mut app)}")
     app.press("tab")
     print("after the group: {app.focused_label()}")
+}
+
+struct Cards implements ui.Component {
+    @state opened: i64 = 0
+    @state answer: String = ""
+
+    fn view(self): ui.View<Cards> {
+        return Window("Cards", width: 400, height: 300) {
+            Pressable(on_click: (mut me) => me.opened += 1, role: Button, label: "Digits in Tidepool", value: "Needs you", padding: 12) {
+                Column(gap: 8) {
+                    Text("It wants to run a command.")
+                    Row(gap: 8) {
+                        Button("Don’t", on_click: (mut me) => me.answer = "no")
+                        Button("Allow", on_click: (mut me) => me.answer = "yes")
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "the buttons in a pressable card are read after it, each by itself" {
+    var app = ui.testing.start(Cards {})
+    print(app.accessibility())
+    app.perform("press", role: Button, label: "Allow")
+    print("answer {app.root.answer}, opened {app.root.opened}")
+    app.perform("press", role: Button, label: "Digits in Tidepool")
+    print("answer {app.root.answer}, opened {app.root.opened}")
 }

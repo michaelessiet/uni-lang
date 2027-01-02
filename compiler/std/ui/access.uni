@@ -299,6 +299,31 @@ fn access_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
         access_into(rt, c, mut a.children)
     }
     out.push(a)
+    // A pressable is read as one, and what can be pressed or written in it comes after it, each by itself:
+    // a card that opens, with its own buttons.
+    if n.kind == Pressable {
+        for c in n.children {
+            if !is_layer(c.kind) {
+                controls_into(rt, c, mut out)
+            }
+        }
+    }
+}
+
+/// The controls under `n`, each as an element of its own, and nothing else of it.
+fn controls_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
+    match n.kind {
+        Button | IconButton | Pressable | MenuButton | Select | TextField | TextArea | Checkbox | Switch | Radio | Slider => {
+            access_into(rt, n, mut out)
+            return
+        }
+        _ => {}
+    }
+    for c in n.children {
+        if !is_layer(c.kind) {
+            controls_into(rt, c, mut out)
+        }
+    }
 }
 
 /// The accessibility tree as text: one element a line, indented under its parent, with its

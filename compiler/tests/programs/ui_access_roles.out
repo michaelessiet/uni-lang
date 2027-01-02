@@ -21,4 +21,12 @@ back in at: 2
 left of it: 1
 after the group: After
 ok      a focus group is one stop for Tab, and the arrow keys move inside it
-2 passed, 0 failed
+window "Cards"
+  button "Digits in Tidepool" = "Needs you" focusable [focus, press]
+  button "Don’t" focusable [focus, press]
+  button "Allow" focusable [focus, press]
+
+answer yes, opened 0
+answer yes, opened 1
+ok      the buttons in a pressable card are read after it, each by itself
+3 passed, 0 failed
