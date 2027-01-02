@@ -13,6 +13,8 @@ A pull request that a program could notice adds a line under "Unreleased".
 
 - A `ui` `Text` of code takes the theme's colours for its pieces with `.highlighted(pieces)`, as an
   editor's text does from a highlighter, for far less than a `Span` for each piece.
+- `grpc` calls from threads: `grpc.connect_blocking`, and a `_blocking` version of each call on
+  a `Client` and a `Call`.
 
 ## 0.2.0
 

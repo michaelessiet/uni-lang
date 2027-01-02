@@ -1,0 +1,174 @@
+// A gRPC client used from threads (`connect_blocking`), beside an async server in the same
+// program: unary calls from eight threads at once on one connection, a deadline, a server stream
+// of messages larger than the window, a stream cancelled by another thread's close, messages
+// streamed from the client past the server's window, a bidirectional call with one thread that
+// sends and one that takes, and a client used from the wrong side.
+// §13/grpc
+@experimental import grpc
+import time
+
+async fn twice(req: grpc.Request): Result<List<u8>, grpc.Status> {
+    return [req.message[0], req.message[0]]
+}
+
+async fn slow(req: grpc.Request): Result<List<u8>, grpc.Status> {
+    await time.sleep(1000)
+    return []
+}
+
+async fn frames(req: grpc.Request, out: grpc.Sender): Result<void, grpc.Status> {
+    for k in 0..req.message[0] as i64 {
+        await out.send(List<u8>.filled(k as u8, 700000))?
+    }
+    return
+}
+
+async fn waits(req: grpc.Request, out: grpc.Sender): Result<void, grpc.Status> {
+    await out.send([1])?
+    await time.sleep(5000)
+    return
+}
+
+async fn counts(req: grpc.Request, messages: grpc.Receiver): Result<List<u8>, grpc.Status> {
+    var n = 0
+    var bytes = 0
+    while const m = await messages.next()? {
+        n += 1
+        bytes += m.len
+    }
+    return "{n} messages, {bytes} bytes".bytes().to_list()
+}
+
+async fn echo(req: grpc.Request, messages: grpc.Receiver, out: grpc.Sender): Result<void, grpc.Status> {
+    while const m = await messages.next()? {
+        await out.send(m)?
+    }
+    return
+}
+
+fn said(r: Result<List<u8>, grpc.Status>): String {
+    return match r {
+        Ok(m) => "{m}"
+        Err(s) => "{s}"
+    }
+}
+
+@blocking
+fn calls(port: i64): Result<void> {
+    var options = grpc.Options {}
+    options.window = 500000
+    const c = match grpc.connect_blocking("127.0.0.1", port, options) {
+        Ok(c) => c
+        Err(s) => return error("{s}")
+    }
+    print("one: {said(c.unary_blocking("/t/Twice", [7]))}")
+    var threads: List<Task<i64>> = []
+    for k in 0..8 {
+        const mine = c.copy()
+        threads.push(spawn(() => {
+            var right = 0
+            for i in 0..25 {
+                const b = (k * 25 + i) as u8
+                if const m = mine.unary_blocking("/t/Twice", [b]).ok() {
+                    right += if m == [b, b] { 1 } else { 0 }
+                }
+            }
+            return right
+        }))
+    }
+    var right = 0
+    while const t = threads.pop() {
+        right += t.wait()
+    }
+    print("from eight threads at once: {right} of 200")
+    print("slow: {said(c.unary_blocking("/t/Slow", [], timeout_ms: 100))}")
+    print("missing: {said(c.unary_blocking("/t/Missing", []))}")
+
+    var n = 0
+    var bytes = 0
+    match c.server_stream_blocking("/t/Frames", [6]) {
+        Ok(call) => {
+            while const m = call.next_blocking().ok() ?? None {
+                assert m[m.len - 1] as i64 == n
+                n += 1
+                bytes += m.len
+            }
+            print("frames: {n}, {bytes} bytes, trailers {call.trailers().get("grpc-status")}")
+        }
+        Err(s) => print("frames: {s}")
+    }
+
+    match c.client_stream_blocking("/t/Counts") {
+        Ok(call) => {
+            for _ in 0..30 {
+                assert call.send_blocking(List<u8>.filled(1, 100000)).is_ok()
+            }
+            print("counted: {String.from_utf8_lossy(call.close_and_receive_blocking().ok() ?? [])}")
+        }
+        Err(s) => print("counted: {s}")
+    }
+
+    match c.bidi_stream_blocking("/t/Echo") {
+        Ok(call) => {
+            const mine = call.copy()
+            const sends = spawn(() => {
+                for k in 0..20 {
+                    if mine.send_blocking(List<u8>.filled(k as u8, 200000)).is_error() {
+                        return false
+                    }
+                }
+                return mine.close_send_blocking().is_ok()
+            })
+            var back = 0
+            while const m = call.next_blocking().ok() ?? None {
+                assert m.len == 200000 && m[0] as i64 == back
+                back += 1
+            }
+            print("echoed: {back}, all sent {sends.wait()}")
+        }
+        Err(s) => print("echoed: {s}")
+    }
+
+    match c.server_stream_blocking("/t/Waits", []) {
+        Ok(call) => {
+            print("first: {call.next_blocking().ok() ?? None}")
+            const other = c.copy()
+            const ends = spawn(() => other.copy().close())
+            match call.next_blocking() {
+                Ok(_) => print("closed meanwhile: ended")
+                Err(s) => print("closed meanwhile: {grpc.code_name(s.code)}")
+            }
+            ends.wait()
+        }
+        Err(s) => print("first: {s}")
+    }
+    match c.unary_blocking("/t/Twice", [1]) {
+        Ok(_) => print("after: answered")
+        Err(s) => print("after: {grpc.code_name(s.code)}")
+    }
+    options.tls = true
+    match grpc.connect_blocking("127.0.0.1", port, options) {
+        Ok(_) => print("tls: connected")
+        Err(s) => print("tls: {s}")
+    }
+    return
+}
+
+async fn main(): Result<void> {
+    var routes = grpc.Routes {}
+    routes.unary("/t/Twice", (req) => twice(req))
+    routes.unary("/t/Slow", (req) => slow(req))
+    routes.server_stream("/t/Frames", (req, out) => frames(req, out))
+    routes.server_stream("/t/Waits", (req, out) => waits(req, out))
+    routes.client_stream("/t/Counts", (req, messages) => counts(req, messages))
+    routes.bidi_stream("/t/Echo", (req, messages, out) => echo(req, messages, out))
+    const server = grpc.listen("127.0.0.1", 0)?
+    const serving = server.serve(routes)
+    const port = server.port
+    await spawn(() => calls(port))?
+    const c = await grpc.connect("127.0.0.1", port)?
+    const wrong = await spawn(() => said(c.unary_blocking("/t/Twice", [1])))
+    print("wrong side: {wrong}")
+    server.stop()
+    await serving?
+}

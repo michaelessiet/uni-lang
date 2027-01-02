@@ -1,0 +1,12 @@
+one: [7, 7]
+from eight threads at once: 200 of 200
+slow: DEADLINE_EXCEEDED: the call ran past its time limit
+missing: UNIMPLEMENTED: no method /t/Missing
+frames: 6, 4200000 bytes, trailers Some("0")
+counted: 30 messages, 3000000 bytes
+echoed: 20, all sent true
+first: Some([1])
+closed meanwhile: UNAVAILABLE
+after: UNAVAILABLE
+tls: UNIMPLEMENTED: connect_blocking has no TLS yet: use connect, in async code
+wrong side: FAILED_PRECONDITION: a client from connect makes its calls with the async methods
