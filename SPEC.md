@@ -3285,6 +3285,9 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
   trusts: no OpenSSL is needed in it. A certificate that is not trusted or
   names another host is refused with the errors of other systems. An app
   connects; it does not accept TLS connections. <!--§19/app-android-tls-->
+- A finger held on text in such an app brings Android's own toolbar for editing,
+  and the program hears how large the person reads and whether they asked for no
+  animations. <!--§19/app-android-editing-->
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,

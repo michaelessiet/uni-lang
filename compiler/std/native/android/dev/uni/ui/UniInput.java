@@ -4,13 +4,18 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.Selection;
 import android.text.SpannableStringBuilder;
+import android.view.ActionMode;
 import android.view.KeyEvent;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -54,6 +59,7 @@ public final class UniInput extends View {
     static native void plain(byte[] text);
     static native void key(int code);
     static native void insets();
+    static native void menuGone(int asked);
 
     final Activity activity;
     final InputMethodManager keyboards;
@@ -156,6 +162,89 @@ public final class UniInput extends View {
             }
         }
         return got[0];
+    }
+
+    /* ---- The edit menu: Android's floating toolbar over the text that a finger is in. */
+
+    /* What the menu can offer, as host.android.uni numbers them. */
+    static final int CAN_CUT = 1, CAN_COPY = 2, CAN_PASTE = 4, CAN_ALL = 8;
+    ActionMode bar;
+    int barAsked;
+
+    /** Shows it by a place of the window's, in pixels, for the time `asked`. */
+    static void menu(final int left, final int top, final int right, final int bottom, final int can, final int asked) {
+        main.post(new Runnable() {
+            public void run() {
+                if (it != null) it.bar(new Rect(left, top, right, bottom), can, asked);
+            }
+        });
+    }
+
+    static void noMenu() {
+        main.post(new Runnable() {
+            public void run() {
+                if (it != null) it.noBar();
+            }
+        });
+    }
+
+    void noBar() {
+        ActionMode was = bar;
+        bar = null;
+        if (was != null) was.finish();
+    }
+
+    void bar(final Rect at, int can, final int asked) {
+        noBar();
+        ClipboardManager c = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+        final int[] ids = {android.R.id.cut, android.R.id.copy, android.R.id.paste, android.R.id.selectAll};
+        final int[] names = {android.R.string.cut, android.R.string.copy, android.R.string.paste, android.R.string.selectAll};
+        final int offered = c.hasPrimaryClip() ? can : can & ~CAN_PASTE;
+        if (offered == 0) {
+            menuGone(asked);
+            return;
+        }
+        barAsked = asked;
+        /* The view that fills the window: the toolbar keeps to the one it is asked of. */
+        bar = ((View) getParent()).startActionMode(new ActionMode.Callback2() {
+            @Override
+            public boolean onCreateActionMode(ActionMode mode, Menu menu) {
+                for (int i = 0; i < ids.length; i++) {
+                    if ((offered & 1 << i) != 0) menu.add(Menu.NONE, ids[i], i, names[i]).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+                }
+                return true;
+            }
+
+            @Override
+            public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
+                return false;
+            }
+
+            @Override
+            public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
+                return UniInput.menu(item.getItemId());
+            }
+
+            @Override
+            public void onDestroyActionMode(ActionMode mode) {
+                if (bar != mode) return;
+                bar = null;
+                menuGone(barAsked);
+            }
+
+            @Override
+            public void onGetContentRect(ActionMode mode, View view, Rect out) {
+                out.set(at);
+            }
+        }, ActionMode.TYPE_FLOATING);
+        if (bar == null) menuGone(asked);
+    }
+
+    /** How large the person reads, 1 being the size a phone comes with, and whether what moves is to
+     * keep still: no animation runs on the phone. */
+    static float[] system(Activity a) {
+        float moves = Settings.Global.getFloat(a.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1);
+        return new float[] {a.getResources().getConfiguration().fontScale, moves == 0 ? 1 : 0};
     }
 
     /** How many of Java's characters the first `bytes` of `utf8` are. */

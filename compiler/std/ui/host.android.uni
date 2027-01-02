@@ -34,6 +34,8 @@ extern fn uni_android_ui_state(out: *f64)
 extern fn uni_android_ui_text(): *u8
 extern fn uni_android_ui_field(text: *u8, len: i64, from: i64, to: i64, kind: i32, enter: i32, after: i32, field: i32)
 extern fn uni_android_ui_show()
+extern fn uni_android_ui_menu(left: i32, top: i32, right: i32, bottom: i32, can: i32, asked: i32)
+extern fn uni_android_ui_no_menu()
 extern fn uni_android_ui_copy(text: *u8, len: i64)
 extern fn uni_android_ui_paste(len: *i64): *u8
 extern fn uni_android_ui_finish()
@@ -48,7 +50,9 @@ const ST_LEFT = 5
 const ST_BOTTOM = 6
 const ST_RIGHT = 7
 const ST_KEYBOARD = 8
-const ST_COUNT = 9
+const ST_TEXT = 9
+const ST_STILL = 10
+const ST_COUNT = 11
 
 // Android's modifiers of a key (`AMETA_SHIFT_ON` and on).
 const META_SHIFT = 1
@@ -99,6 +103,9 @@ struct Host {
     field: KeyboardField = KeyboardField {}
     field_number: i64 = 0
     edit_taken: i64 = 0
+    /// Whether Android's toolbar for editing is up, and the time it was asked for last.
+    menu_up: bool = false
+    menu_asked: i64 = 0
     /// The frames presented.
     drawn: i64 = 0
     /// `UNI_UI_FPS=1`: the frames presented in the second so far, when it began, when the
@@ -162,18 +169,22 @@ fn sync_state(h: shared mut Host) {
     const insets = Insets { top: s[ST_TOP] / scale, left: s[ST_LEFT] / scale, bottom: s[ST_BOTTOM] / scale, right: s[ST_RIGHT] / scale }
     const keyboard = s[ST_KEYBOARD] / scale
     const dark = s[ST_DARK] != 0
+    const still = s[ST_STILL] != 0
+    const larger = if s[ST_TEXT] > 0 { s[ST_TEXT] } else { 1.0 }
     const was = h.rt.safe_area
     const same_edges = insets.top == was.top && insets.left == was.left && insets.bottom == was.bottom && insets.right == was.right
-    if h.opened && width == h.rt.width && height == h.rt.height && scale == h.rt.texts.scale && same_edges && keyboard == h.rt.keyboard && dark == h.rt.dark {
+    if h.opened && width == h.rt.width && height == h.rt.height && scale == h.rt.texts.scale && same_edges && keyboard == h.rt.keyboard && dark == h.rt.dark && still == h.rt.reduce_motion && larger == h.rt.text_scale {
         return
     }
     if h.rt.trace {
-        _ = trace_step("window_state", clock_us(), " size={s[ST_WIDTH]}x{s[ST_HEIGHT]} scale={scale} top={insets.top} bottom={insets.bottom} keyboard={keyboard} dark={dark}")
+        _ = trace_step("window_state", clock_us(), " size={s[ST_WIDTH]}x{s[ST_HEIGHT]} scale={scale} top={insets.top} bottom={insets.bottom} keyboard={keyboard} dark={dark} text={larger}")
     }
     h.rt.width = width
     h.rt.height = height
     h.rt.texts.scale = scale
     h.rt.dark = dark
+    h.rt.reduce_motion = still
+    h.rt.text_scale = larger
     set_safe_area(mut h.rt, insets)
     set_keyboard(mut h.rt, keyboard)
     if !h.opened {
@@ -279,7 +290,16 @@ fn take_events(h: shared mut Host): i32 {
             // Text typed where it is taken as it comes.
             13 => {
                 h.rt.type_text(event_text(e[5] as i64))
+                h.rt.grip.menu = false
                 rebuild(h)
+            }
+            // The toolbar for editing went by itself.
+            14 => if id == h.menu_asked {
+                h.menu_up = false
+                if h.rt.grip.menu {
+                    h.rt.grip.menu = false
+                    h.rt.grip.gone_at = h.rt.now
+                }
             }
             _ => {}
         }
@@ -314,6 +334,8 @@ fn take_typed(h: shared mut Host, own s: String, from: i64, to: i64, serial: i64
     if f.path != h.field.path {
         return
     }
+    // What is typed takes the toolbar away.
+    h.rt.grip.menu = false
     h.field.text = s.copy()
     h.field.from = from
     h.field.to = to
@@ -357,15 +379,15 @@ fn takes_escape(rt: Runtime): bool {
 /// in a terminal, where it is itself.
 fn take_key(h: shared mut Host, code: i64, meta: i64, c: i64) {
     // The keys that say what they do, and a keyboard's buttons that stand for them.
-    const does: str = match code {
-        277 => "cmd-x",
-        278 => "cmd-c",
-        279 => "cmd-v",
-        -1 => "cmd-a",
-        _ => "",
+    const does: EditAction? = match code {
+        277 => Some(Cut),
+        278 => Some(Copy),
+        279 => Some(Paste),
+        -1 => Some(SelectAll),
+        _ => None,
     }
-    if does.len > 0 {
-        h.rt.key(does)
+    if const what = does {
+        edit(mut h.rt, what)
         return
     }
     const name: str = match code {
@@ -515,6 +537,40 @@ fn sync_keyboard(h: shared mut Host) {
     h.field = now
 }
 
+/// Shows Android's toolbar for editing, or takes it away, as the finger and the text have it.
+fn sync_menu(h: shared mut Host) {
+    if !h.rt.grip.menu {
+        if h.menu_up {
+            h.menu_up = false
+            unsafe {
+                uni_android_ui_no_menu()
+            }
+        }
+        return
+    }
+    if h.menu_asked == h.rt.grip.asked {
+        return
+    }
+    h.menu_asked = h.rt.grip.asked
+    h.menu_up = true
+    // As UniInput.java numbers them. Android has no word of its own for selecting one word.
+    var can = 0
+    for what in edit_actions(h.rt) {
+        can += match what {
+            Cut => 1,
+            Copy => 2,
+            Paste => 4,
+            Select => 0,
+            SelectAll => 8,
+        }
+    }
+    const r = edit_rect(mut h.rt)
+    const scale = h.rt.texts.scale
+    unsafe {
+        uni_android_ui_menu((r.x * scale) as i32, (r.y * scale) as i32, math.ceil((r.x + r.width) * scale) as i32, math.ceil((r.y + r.height) * scale) as i32, can as i32, h.menu_asked as i32)
+    }
+}
+
 /// The focused field for the keyboard, of kind `FIELD_NONE` when nothing that has the focus
 /// takes text. Its text is there for fields that the keyboard edits.
 fn keyboard_field(mut rt: Runtime): KeyboardField {
@@ -581,6 +637,9 @@ fn turn(h: shared mut Host, to: f64, frame: bool): f64 {
             tick_tooltip(mut h.rt)
             tick_touch(mut h.rt)
             tick_sequence(mut h.rt)
+            if tick_caret(mut h.rt) {
+                h.frame_due = true
+            }
             if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
                 rebuild(h)
                 built = true
@@ -591,6 +650,7 @@ fn turn(h: shared mut Host, to: f64, frame: bool): f64 {
         draw_window(h)
     }
     sync_keyboard(h)
+    sync_menu(h)
     if built {
         return 0
     }
@@ -606,6 +666,9 @@ fn turn(h: shared mut Host, to: f64, frame: bool): f64 {
         wait = soonest(wait, w)
     }
     if const w = bars_wait(h.rt) {
+        wait = soonest(wait, w)
+    }
+    if const w = caret_wait(h.rt) {
         wait = soonest(wait, w)
     }
     return wait
@@ -665,6 +728,7 @@ fn run_window(own rt: Runtime): Result<void> {
         }
     }
     h.rt.clipboard = Box.new(AndroidClipboard {})
+    h.rt.caret_blinks = true
     h.clock = steady_ms()
     var wait = 0.0
     while !h.rt.has_ended() {

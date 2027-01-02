@@ -31,10 +31,11 @@ enum {
     EV_TYPED,       /* the field's whole text after the keyboard's edit `id`, its selection's ends
                      * in `a` and `b`, and the field's number in `c` */
     EV_PLAIN,       /* text typed where it is taken as it comes */
+    EV_MENU_GONE,   /* the edit menu asked for as `id` went by itself */
 };
 
 /* What `uni_android_ui_state` fills, in this order. */
-enum { ST_WIDTH, ST_HEIGHT, ST_DENSITY, ST_DARK, ST_TOP, ST_LEFT, ST_BOTTOM, ST_RIGHT, ST_KEYBOARD, ST_COUNT };
+enum { ST_WIDTH, ST_HEIGHT, ST_DENSITY, ST_DARK, ST_TOP, ST_LEFT, ST_BOTTOM, ST_RIGHT, ST_KEYBOARD, ST_TEXT, ST_STILL, ST_COUNT };
 
 #if defined(UNI_ANDROID_APP)
 
@@ -79,7 +80,7 @@ static ANativeActivity *ui_activity;
 static ANativeWindow *ui_window;    /* the activity's window now, or null */
 static ANativeWindow *ui_held;      /* the one the program draws in, with a reference of its own */
 static int32_t ui_asked, ui_drawn;  /* the numbers of the last redraw asked for, and done */
-static double ui_state[ST_COUNT] = {0, 0, 1};
+static double ui_state[ST_COUNT] = {[ST_DENSITY] = 1, [ST_TEXT] = 1};
 
 static int ui_bars_dark = -1;       /* as the system's bars were last told; the main thread's */
 
@@ -223,6 +224,25 @@ static void ui_bars(ANativeActivity *activity, int dark) {
     (*env)->PopLocalFrame(env, NULL);
 }
 
+static jclass ui_input; /* dev.uni.ui.UniInput, or null */
+
+/* How large the person reads, and whether what moves is to keep still (UniInput.system). */
+static void ui_read_system(ANativeActivity *activity, double now[ST_COUNT]) {
+    JNIEnv *env = activity->env;
+    if (!ui_input) return;
+    jmethodID ask = (*env)->GetStaticMethodID(env, ui_input, "system", "(Landroid/app/Activity;)[F");
+    jfloatArray a = ask ? (*env)->CallStaticObjectMethod(env, ui_input, ask, activity->clazz) : NULL;
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return;
+    }
+    jfloat got[2] = {1, 0};
+    if (a) (*env)->GetFloatArrayRegion(env, a, 0, 2, got);
+    (*env)->DeleteLocalRef(env, a);
+    now[ST_TEXT] = got[0] > 0 ? got[0] : 1;
+    now[ST_STILL] = got[1];
+}
+
 /* Reads it all again, and tells the program when something changed. */
 static void ui_read(ANativeActivity *activity) {
     pthread_mutex_lock(&ui_lock);
@@ -245,6 +265,7 @@ static void ui_read(ANativeActivity *activity) {
         ui_bars(activity, ui_bars_dark);
     }
     ui_read_insets(activity, now);
+    ui_read_system(activity, now);
     pthread_mutex_lock(&ui_lock);
     if (memcmp(now, ui_state, sizeof now) != 0) {
         memcpy(ui_state, now, sizeof now);
@@ -322,8 +343,7 @@ static void ui_stopped(ANativeActivity *activity) {
  * keyboard, and the log says why. */
 
 static JavaVM *ui_vm;
-static jclass ui_input; /* dev.uni.ui.UniInput, or null */
-static jmethodID ui_input_state, ui_input_show, ui_input_copy, ui_input_paste;
+static jmethodID ui_input_state, ui_input_show, ui_input_copy, ui_input_paste, ui_input_menu, ui_input_no_menu;
 
 /* A byte array's bytes, in memory of their own, and how many in `len`. */
 static char *ui_bytes(JNIEnv *env, jbyteArray from, int64_t *len) {
@@ -351,6 +371,11 @@ static void JNICALL ui_java_plain(JNIEnv *env, jclass cls, jbyteArray text) {
 static void JNICALL ui_java_key(JNIEnv *env, jclass cls, jint code) {
     (void)env, (void)cls;
     ui_push((ui_event){.kind = EV_KEY, .id = code});
+}
+
+static void JNICALL ui_java_menu_gone(JNIEnv *env, jclass cls, jint asked) {
+    (void)env, (void)cls;
+    ui_push((ui_event){.kind = EV_MENU_GONE, .id = asked});
 }
 
 static void JNICALL ui_java_insets(JNIEnv *env, jclass cls) {
@@ -392,13 +417,16 @@ static void ui_input_made(ANativeActivity *activity) {
                 {"plain", "([B)V", (void *)ui_java_plain},
                 {"key", "(I)V", (void *)ui_java_key},
                 {"insets", "()V", (void *)ui_java_insets},
+                {"menuGone", "(I)V", (void *)ui_java_menu_gone},
             };
-            int bound = (*env)->RegisterNatives(env, cls, natives, 4) == 0;
+            int bound = (*env)->RegisterNatives(env, cls, natives, 5) == 0;
             ui_input_state = (*env)->GetStaticMethodID(env, cls, "state", "([BIIIIII)V");
             ui_input_show = ui_input_state ? (*env)->GetStaticMethodID(env, cls, "show", "()V") : NULL;
             ui_input_copy = ui_input_show ? (*env)->GetStaticMethodID(env, cls, "copy", "([B)V") : NULL;
             ui_input_paste = ui_input_copy ? (*env)->GetStaticMethodID(env, cls, "paste", "()[B") : NULL;
-            if (!bound || !ui_input_paste) ui_input_failed(env, "its class lacks a method");
+            ui_input_menu = ui_input_paste ? (*env)->GetStaticMethodID(env, cls, "menu", "(IIIIII)V") : NULL;
+            ui_input_no_menu = ui_input_menu ? (*env)->GetStaticMethodID(env, cls, "noMenu", "()V") : NULL;
+            if (!bound || !ui_input_no_menu) ui_input_failed(env, "its class lacks a method");
             else ui_input = (*env)->NewGlobalRef(env, cls);
         }
     }
@@ -683,6 +711,22 @@ void uni_android_ui_show(void) {
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
 }
 
+/* Shows Android's toolbar for editing by a place of the window's, in its pixels, for the time
+ * `asked`: `can` has a bit for each of cut, copy, paste and select all. */
+void uni_android_ui_menu(int32_t left, int32_t top, int32_t right, int32_t bottom, int32_t can, int32_t asked) {
+    JNIEnv *env = ui_java();
+    if (!env) return;
+    (*env)->CallStaticVoidMethod(env, ui_input, ui_input_menu, (jint)left, (jint)top, (jint)right, (jint)bottom, (jint)can, (jint)asked);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+}
+
+void uni_android_ui_no_menu(void) {
+    JNIEnv *env = ui_java();
+    if (!env) return;
+    (*env)->CallStaticVoidMethod(env, ui_input, ui_input_no_menu);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+}
+
 /* Gives the clipboard `len` bytes of text. */
 void uni_android_ui_copy(const uint8_t *text, int64_t len) {
     JNIEnv *env = ui_java();
@@ -781,6 +825,12 @@ void uni_android_ui_field(const uint8_t *text, int64_t len, int64_t from, int64_
 }
 
 void uni_android_ui_show(void) {}
+
+void uni_android_ui_menu(int32_t left, int32_t top, int32_t right, int32_t bottom, int32_t can, int32_t asked) {
+    (void)left, (void)top, (void)right, (void)bottom, (void)can, (void)asked;
+}
+
+void uni_android_ui_no_menu(void) {}
 
 const void *uni_android_ui_text(void) { return 0; }
 
