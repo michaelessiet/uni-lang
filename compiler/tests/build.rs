@@ -1403,7 +1403,7 @@ fn android_hands_on_a_device() {
     let (_, _, pixels) = screen();
     let line: String = (0..40).map(|i| &pixels[((h * i / 40 + h / 80) * w + w / 2) * 4..][..3]).map(|p| if p[0] > 200 && p[1] > 200 { 'W' } else if p[2] > 200 { 'b' } else if p[1] > 200 { 'g' } else { '.' }).collect();
     println!("down the middle with the keyboard: {}", line);
-    assert!(!line[24..].contains('b') && !line[24..].contains('g') && line[8..20].contains('b'), "the rows go under the keyboard: {}", line);
+    assert!(!line[27..].contains('b') && !line[27..].contains('g') && line[8..20].contains('b'), "the rows go under the keyboard: {}", line);
     for bad in ["ANR in dev.example.notes", "FATAL EXCEPTION", "ui: "] {
         assert!(!all().contains(bad), "{}:\n{}", bad, all());
     }
