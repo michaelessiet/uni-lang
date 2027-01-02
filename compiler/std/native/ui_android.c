@@ -239,7 +239,8 @@ static void ui_read_system(ANativeActivity *activity, double now[ST_COUNT]) {
     jfloat got[2] = {1, 0};
     if (a) (*env)->GetFloatArrayRegion(env, a, 0, 2, got);
     (*env)->DeleteLocalRef(env, a);
-    now[ST_TEXT] = got[0] > 0 ? got[0] : 1;
+    /* Java's is a float: 1.3 as it was set, not 1.2999999523. */
+    now[ST_TEXT] = got[0] > 0 ? (double)(int)(got[0] * 1000 + 0.5) / 1000 : 1;
     now[ST_STILL] = got[1];
 }
 
