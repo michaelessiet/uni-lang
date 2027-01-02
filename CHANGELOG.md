@@ -13,6 +13,8 @@ A pull request that a program could notice adds a line under "Unreleased".
 
 - An iOS app has the `icon` of `[app]`, and `info` under `[app.ios]` adds keys to its
   `Info.plist`, such as why it wants the camera.
+- An iOS app has what the App Store asks of its bundle: the icon in an asset catalogue, which a
+  Mac with Xcode makes, and the privacy manifest that `privacy` under `[app.ios]` names.
 
 ## 0.2.0
 

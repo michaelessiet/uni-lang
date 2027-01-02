@@ -1814,6 +1814,30 @@ fn make_ios_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, d
         ui::error(&e);
         2
     })?;
+    if app::ios_icon_is_clear(&app) {
+        ui::warning("the app's icon has transparent parts, which an iPhone shows black: give it a square image that is opaque to its corners, which iOS rounds itself");
+    }
+    // Only Xcode makes the catalogue, and only the App Store asks for it.
+    let catalogue = if cfg!(target_os = "macos") {
+        app::ios_catalogue(&app).unwrap_or_else(|e| {
+            ui::warning(&format!("the app's icon is in the bundle as files alone, which iOS shows and the App Store refuses: {}", e));
+            None
+        })
+    } else {
+        None
+    };
+    let icon = match (icons.is_empty(), &catalogue) {
+        (true, _) => app::IosIcon::None,
+        (false, None) => app::IosIcon::Files,
+        (false, Some(_)) => app::IosIcon::Catalogue,
+    };
+    let privacy = match &app.ios.privacy {
+        Some(p) => Some(std::fs::read(p).map_err(|e| {
+            ui::error(&format!("cannot read {}: {}", p.display(), e));
+            2
+        })?),
+        None => None,
+    };
     let exe = out.join(&app.name);
     if let Err(e) = std::fs::create_dir_all(&out) {
         ui::error(&format!("cannot write {}: {}", out.display(), e));
@@ -1828,17 +1852,20 @@ fn make_ios_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, d
     let write_plist = |id: &str| -> Result<(), String> {
         let mut with_id = app.clone();
         with_id.id = id.to_string();
-        std::fs::write(&plist, app::ios_info_plist(&with_id, phone.is_none(), !icons.is_empty())).map_err(|e| format!("cannot write {}: {}", plist.display(), e))
+        std::fs::write(&plist, app::ios_info_plist(&with_id, phone.is_none(), icon)).map_err(|e| format!("cannot write {}: {}", plist.display(), e))
     };
     if let Err(e) = write_plist(&app.id) {
         ui::error(&e);
         return Err(1);
     }
-    for (name, _) in app::IOS_ICONS {
-        // One left by a build that had an icon goes with the icon.
+    let mut files: Vec<(&str, Option<&Vec<u8>>)> = app::IOS_ICONS.iter().map(|(name, _)| (*name, icons.iter().find(|i| i.0 == *name).map(|i| &i.1))).collect();
+    files.push(("Assets.car", catalogue.as_ref()));
+    files.push(("PrivacyInfo.xcprivacy", privacy.as_ref()));
+    for (name, bytes) in files {
+        // One left by a build that had it goes when the app no longer does.
         let file = out.join(name);
-        let wrote = match icons.iter().find(|i| i.0 == *name) {
-            Some((_, png)) => std::fs::write(&file, png),
+        let wrote = match bytes {
+            Some(bytes) => std::fs::write(&file, bytes),
             None => std::fs::remove_file(&file).or(Ok(())),
         };
         if let Err(e) = wrote {
