@@ -99,7 +99,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:, floating:, min_width:, min_height:, max_width:, max_height:, resizable: true, on_full_screen:)` | The program's window; its children are laid out top to bottom, and the person can make it no smaller than `min_width` by `min_height` (120 by 80 when not given) and no larger than `max_width` by `max_height`; see [below](#windows) for its size, the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:, floating:, min_width:, min_height:, max_width:, max_height:, resizable: true, on_full_screen:, text_scale: 1)` | The program's window; its children are laid out top to bottom, and the person can make it no smaller than `min_width` by `min_height` (120 by 80 when not given) and no larger than `max_width` by `max_height`; see [below](#windows) for its size, the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
 | `App(stays_open:, menus:) { Window(...) ... }` | A program of several windows, each open while it is in the view |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side. In a `Row(wrap: true)`, those that have no room left go on in a line under it, `gap` below (`compiler/tests/programs/ui_row_wrap.uni`) |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
@@ -889,14 +889,19 @@ is blurred behind them. A theme set by a test (`set_theme`) wins over the choice
 
 A program that draws in colours of its own is told the system's settings by
 `Window(on_system:)`, which is given a `ui.System` (`dark`, `reduce_motion`,
-`reduce_transparency`, `increase_contrast`, and `accent`, the accent colour the person chose)
-when the window opens and again whenever one of them changes:
+`reduce_transparency`, `increase_contrast`, `accent`, the accent colour the person chose, and
+`text_scale`, how much larger than usual they read, which an iPhone says) when the window opens and
+again whenever one of them changes:
 
 ```uni
 Window("Notes", theme: mine(self.tint), on_system: (mut me, s) => me.tint = s.accent) {
     // ...
 }
 ```
+
+`Window(text_scale: 1.3)` sets every text in the window 1.3 times its size, a control's label and
+a field's text too, and what holds it grows with it unless its height is fixed. An app passes the
+system's `text_scale` on, or as much of it as its pages have room for.
 
 `title_bar` is how the window's top looks:
 
@@ -932,7 +937,7 @@ opaque, `Elevated` `glass + 0.08`, menus and popovers all but opaque (they are r
 window's own content), and `Subtle` is made opaque enough to show on them. With Reduce Transparency
 on, the window is opaque again. Reduce Motion is read from the system too
 ([Motion](#motion)). Tests set all of these with `Tester.set_appearance`,
-`set_accent_color`, `set_reduce_transparency`, `set_increase_contrast` and
+`set_accent_color`, `set_reduce_transparency`, `set_increase_contrast`, `set_text_scale` and
 `set_reduce_motion`, read the theme in use with `Tester.theme()`, and ask whether a point
 moves the window with `Tester.drags_window(x, y)`.
 

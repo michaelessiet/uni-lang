@@ -341,7 +341,7 @@ fn nearest_in(rt: Runtime, box: String?, x: f64, y: f64): String? {
 
 /// A text element's lines as they are drawn, and where they start in the window.
 fn selectable_layout(mut rt: Runtime, n: Node): (shared text.Layout, f64, f64) {
-    const spec = text_spec(n, rt.texts.scale)
+    const spec = text_spec(n, rt.texts.scale, rt.texts.larger)
     var options = spec.options.copy()
     options.width = n.frame.width - n.style.padding_left - n.style.padding_right
     const l = rt.texts.setter.layout_rich(spec.text, spec.spans, options)
@@ -350,7 +350,7 @@ fn selectable_layout(mut rt: Runtime, n: Node): (shared text.Layout, f64, f64) {
 
 /// The whole text of a text element, which its selection counts bytes of.
 fn selectable_text(rt: Runtime, n: Node): String {
-    return text_spec(n, rt.texts.scale).text.copy()
+    return text_spec(n, rt.texts.scale, rt.texts.larger).text.copy()
 }
 
 /// The pointer pressed: in a selectable text, a click puts the selection's both ends there
