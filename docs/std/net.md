@@ -122,7 +122,7 @@ handle. `start_tls` takes the plain connection and gives it back with TLS.
 
 ## TLS
 
-On Linux and Android, TLS uses the system's OpenSSL (libssl 1.1 or 3). It is loaded the first
+On Linux, TLS uses the system's OpenSSL (libssl 1.1 or 3). It is loaded the first
 time a program uses TLS, so programs build and run without it until then. Clients and servers
 speak TLS 1.2 or newer, whatever the system's OpenSSL configuration allows; 1.0 and 1.1 are
 refused. Certificates are checked against the system's trusted ones, or the file named by
@@ -141,7 +141,15 @@ mismatch`, `certificate has expired`). A TLS server (`listen_tls`) still uses Op
 macOS where Homebrew or MacPorts install it (`UNI_LIBSSL` and `UNI_LIBCRYPTO` name the library
 files otherwise); iOS has none, so there `listen_tls` returns an `Err`.
 
-ALPN works with both: OpenSSL offers and chooses the protocols itself, and Network.framework
+In an app for Android ([Android apps](../guide/building.md#android-apps)) a TLS client is Java's,
+which Android keeps up to date, as an app may load no OpenSSL: TLS 1.2 or newer, certificates
+checked against the system's trusted ones and for the host, or against `ca_file` alone, or also
+against `SSL_CERT_FILE`, and the protocols offered with `alpn`. Each connection has a thread of
+Java's that relays between the two. A refused certificate reads as it does with OpenSSL where the
+reason is one both give. The app needs the `INTERNET` permission. `listen_tls` returns an `Err`
+there, and so does all of TLS in a command-line program built for Android, which has no Java.
+
+ALPN works with all three: OpenSSL offers and chooses the protocols itself, and Network.framework
 offers them (`sec_protocol_options_add_tls_application_protocol`) and reports the server's
 choice as it checks the certificate. The Network.framework side has been built but not yet run
 on a Mac or an iPhone.

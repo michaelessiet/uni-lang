@@ -13,6 +13,8 @@ A pull request that a program could notice adds a line under "Unreleased".
 
 - A `ui` `Text` of code takes the theme's colours for its pieces with `.highlighted(pieces)`, as an
   editor's text does from a highlighter, for far less than a `Span` for each piece.
+- TLS clients work in Android apps (`net.connect_tls`, `net.start_tls`, `http` over https, WebSockets
+  over `wss`), through the system's own TLS ([net](docs/std/net.md#tls)).
 
 ## 0.2.0
 
