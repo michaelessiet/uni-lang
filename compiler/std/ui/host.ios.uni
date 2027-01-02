@@ -46,6 +46,8 @@ struct Host {
     /// composition in it. What changed since, other than by the keyboard, it is told of after a
     /// turn of the loop (`tell_keyboard`).
     told: InputDocument = InputDocument { text: "", sel_start: 0, sel_end: 0 }
+    /// The field that was of, by its path: another one may hold the same.
+    told_of: String = ""
     /// How the keyboard is made for the focused field: `KeyboardKind`, as it was asked for last.
     kind: KeyboardKind = KeyboardKind {}
     /// UIKit's `inputDelegate`, not kept alive (`objc_storeWeak`), and the tokenizer.
@@ -189,8 +191,12 @@ objc class UniTouchView: apple.UIView, UIKeyInput, UITextInput {
 
     // ---- UIKeyInput: the software keyboard's text, and a hardware keyboard's.
 
+    /// The keyboard asks before it deletes, and as it thinks of a capital. A code editor shows it a line
+    /// of many, and a terminal nothing, so those always have some.
     fn hasText(self): bool {
-        return true
+        const rt = self.host.rt
+        const f = find(rt.tree, rt.focus) ?? return false
+        return (f.kind != TextField && f.kind != TextArea) || document(self.host).text.len > 0
     }
 
     fn insertText(self, text: apple.NSString) {
@@ -587,23 +593,30 @@ fn tell_keyboard(h: shared mut Host) {
     const v = (h.view ?? return).copy()
     const kind = keyboard_kind(h.rt)
     const doc = document(h)
-    const other = doc.text != h.told.text || doc.base_units != h.told.base_units
+    const other = doc.text != h.told.text || doc.base_units != h.told.base_units || h.rt.focus != h.told_of
     const moved = doc.sel_start != h.told.sel_start || doc.sel_end != h.told.sel_end
     if kind != h.kind {
         h.kind = kind
-        h.told = doc
         unsafe {
             __objc<void>(c"send:reloadInputViews", v.raw())
         }
+        show_keyboard_text(h, true)
         return
     }
-    if !other && !moved {
-        return
+    if other || moved {
+        show_keyboard_text(h, other)
     }
-    h.told = doc
+}
+
+/// Has the keyboard read the focused field: only its selection, or its `text` too. It is then that the
+/// keyboard sees what is before the caret, and begins a sentence with a capital.
+fn show_keyboard_text(h: shared mut Host, text: bool) {
+    h.told = document(h)
+    h.told_of = h.rt.focus.copy()
+    const v = (h.view ?? return).copy()
     const d = input_delegate(h) ?? return
     unsafe {
-        if other {
+        if text {
             __objc<void>(c"send:textWillChange:", d.raw(), v.raw())
             __objc<void>(c"send:textDidChange:", d.raw(), v.raw())
         }
@@ -661,6 +674,15 @@ objc class UniIOSObserver: apple.NSObject {
     @selector("sceneWillEnterForeground:")
     fn foreground(self, note: apple.NSObject) {
         set_visible(self.host, true)
+    }
+
+    /// The keyboard is there, a little after the field has the focus: what it was told of the field
+    /// before that it may have missed, and then it would begin a sentence with a small letter.
+    @selector("keyboardDidShow:")
+    fn keyboard_shown(self, note: apple.NSObject) {
+        if self.host.typing && !composes(self.host) {
+            show_keyboard_text(self.host, true)
+        }
     }
 
     /// The keyboard moved: how much of the view it covers goes into the layout.
@@ -972,7 +994,6 @@ fn sync_keyboard(h: shared mut Host) {
     const v = (h.view ?? return).copy()
     if want {
         h.kind = keyboard_kind(h.rt)
-        h.told = document(h)
     }
     unsafe {
         if want {
@@ -980,6 +1001,9 @@ fn sync_keyboard(h: shared mut Host) {
         } else {
             _ = v.as_UIResponder().resignFirstResponder()
         }
+    }
+    if want {
+        show_keyboard_text(h, true)
     }
 }
 
@@ -1172,7 +1196,7 @@ fn run_window(own rt: Runtime): Result<void> {
         const cls = __objc<*void>(c"class:UIApplication@UIKit")
         __objc<void>(c"rt:objc_setAssociatedObject", cls, observer_key(), observer.raw(), 1 as u64)
         const center = apple.NSNotificationCenter.defaultCenter()
-        for (name, sel) in [("UISceneWillConnectNotification", "sceneWillConnect:"), ("UISceneDidEnterBackgroundNotification", "sceneDidEnterBackground:"), ("UISceneWillEnterForegroundNotification", "sceneWillEnterForeground:"), ("UIKeyboardWillChangeFrameNotification", "keyboardWillChange:")] {
+        for (name, sel) in [("UISceneWillConnectNotification", "sceneWillConnect:"), ("UISceneDidEnterBackgroundNotification", "sceneDidEnterBackground:"), ("UISceneWillEnterForegroundNotification", "sceneWillEnterForeground:"), ("UIKeyboardWillChangeFrameNotification", "keyboardWillChange:"), ("UIKeyboardDidShowNotification", "keyboardDidShow:")] {
             const n = name.to_c()
             if const ns = apple.uikit_string(n.ptr) {
                 center.addObserver_selector_name_object(observer.copy(), apple.selector(sel), ns, None)
