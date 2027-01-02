@@ -475,7 +475,9 @@ as the font size or dark mode changes.
 A program with [`ui`](../std/ui.md#on-android) draws in the app's window and hears its touches and
 keys; Back is then its own, and leaves the app when nothing in it takes it. Any other program's
 app shows a black window while it runs, and answers touch so that Android does not find it not
-responding.
+responding. An app has no environment of a shell's: `adb shell setprop debug.uni.env
+UNI_UI_TRACE=1,UNI_UI_FPS=1` gives variables to the next Uni app opened, until the phone restarts
+or it is set to an empty text again.
 
 | In the APK | Holds |
 |---|---|

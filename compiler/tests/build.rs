@@ -1104,6 +1104,9 @@ fn android_window_on_a_device() {
     adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
     adb(&["shell", "settings", "put", "system", "accelerometer_rotation", "0"]);
     adb(&["shell", "settings", "put", "system", "user_rotation", "0"]);
+    // The emulator counts as having a keyboard of its own.
+    adb(&["shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1"]);
+    adb(&["shell", "setprop", "debug.uni.env", "UNI_UI_TRACE=1"]);
     let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
     let all = || adb(&["logcat", "-d", "-T", &since, "-v", "brief"]);
     let said = |what: &str| {
@@ -1116,6 +1119,27 @@ fn android_window_on_a_device() {
             assert!(started.elapsed() < std::time::Duration::from_secs(30), "the app did not say `{}`; it said:\n{}\nand the device:\n{}", what, log, all());
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
+    };
+    // The screen as letters, for a failure's message: a cell for each 16th of its width.
+    let sketch = |w: usize, h: usize, pixels: &[u8]| {
+        let cell = (w.max(h) / 40).max(1);
+        let mut out = String::new();
+        for y in (cell / 2..h).step_by(cell) {
+            for x in (cell / 2..w).step_by(cell) {
+                let p = &pixels[(y * w + x) * 4..][..3];
+                let high = |v: u8| v > 127;
+                out.push(match (high(p[0]), high(p[1]), high(p[2])) {
+                    (false, false, false) => '.',
+                    (true, false, false) => 'r',
+                    (false, true, false) => 'g',
+                    (false, false, true) => 'b',
+                    (true, true, true) => 'W',
+                    _ => '+',
+                });
+            }
+            out.push('\n');
+        }
+        out
     };
     // The screen: its width, height, and the colour of a point of it, given in parts of both.
     let screen = || {
@@ -1140,11 +1164,12 @@ fn android_window_on_a_device() {
             let near = |a: &[u8; 3], b: &[u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) < 12);
             if (w > h) == wide && found.iter().zip(points).all(|(f, (_, _, want))| near(f, want)) {
                 keep(name);
+                println!("{}, {} by {}:\n{}", name, w, h, sketch(w, h, &pixels));
                 return (w, h);
             }
             if started.elapsed() > std::time::Duration::from_secs(30) {
                 keep(&format!("{}-wrong", name));
-                panic!("{}: the screen ({} by {}) has {:?} where {:?} was wanted; the device said:\n{}", name, w, h, found, points, all());
+                panic!("{}: the screen ({} by {}) has {:?} where {:?} was wanted:\n{}\nthe device said:\n{}", name, w, h, found, points, sketch(w, h, &pixels), all());
             }
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
@@ -1182,17 +1207,44 @@ fn android_window_on_a_device() {
     said("closed");
     assert!(!adb(&["shell", "pidof", "dev.example.notes"]).trim().is_empty(), "Back left the app:\n{}", all());
 
-    // A tap in the field, and typing: as keys, and the keyboard over the bottom of the window.
+    // A tap in the field brings Android's keyboard, which talks to the window's own view for it.
     tap(0.5, 0.75, w, h);
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    let started = std::time::Instant::now();
+    loop {
+        let keyboards = adb(&["shell", "dumpsys", "input_method"]);
+        if keyboards.contains("mInputShown=true") && keyboards.contains("dev.uni.ui.UniInput") {
+            break;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "the keyboard did not come up:\n{}\n{}", keyboards, all());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    // Keys as a keyboard of the phone's own sends them.
     adb(&["shell", "input", "text", "Ada"]);
     said("name Ada");
     adb(&["shell", "input", "keyevent", "KEYCODE_DEL"]);
     said("name Ad");
+    // A letter of the on-screen keyboard, whichever is there: what it edits is the field's text,
+    // after what the keys typed.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let (_, _, pixels) = screen();
+    println!("with the keyboard:\n{}", sketch(w, h, &pixels));
+    keep("keyboard");
+    tap(0.5, 0.78, w, h);
+    let started = std::time::Instant::now();
+    loop {
+        let log = adb(&["logcat", "-d", "-T", &since, "-v", "raw", "-s", "Notes:*"]);
+        if log.lines().any(|l| l.trim().strip_prefix("name Ad").is_some_and(|r| r.len() == 1 && r != "a")) {
+            break;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "the on-screen keyboard typed nothing:\n{}\n{}", log, all());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
     keep("typed");
 
     let system = all();
-    assert!(!system.contains("ANR in dev.example.notes") && !system.contains("FATAL") && !system.contains("ui: "), "{}", system);
+    for bad in ["ANR in dev.example.notes", "FATAL EXCEPTION", "ui: "] {
+        assert!(!system.contains(bad), "{}:\n{}", bad, system);
+    }
     let started = std::time::Instant::now();
     while Command::new("adb").args(["shell", "pidof", "dev.example.notes"]).output().unwrap().stdout.iter().any(|b| b.is_ascii_digit()) {
         assert!(started.elapsed() < std::time::Duration::from_secs(30), "the app is still running after Back:\n{}", all());

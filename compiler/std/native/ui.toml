@@ -10,3 +10,4 @@ sources = ["$third_party/fonts/ui_font.c"]
 
 [native.target.android]
 sources = ["$std/ui_android.c"]
+include = ["$std"]

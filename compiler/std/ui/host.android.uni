@@ -31,7 +31,11 @@ extern fn uni_android_ui_next(out: *f64): i32
 extern fn uni_android_ui_window(): *void
 extern fn uni_android_ui_drawn(id: i32)
 extern fn uni_android_ui_state(out: *f64)
-extern fn uni_android_ui_keyboard(on: i32)
+extern fn uni_android_ui_text(): *u8
+extern fn uni_android_ui_field(text: *u8, len: i64, from: i64, to: i64, kind: i32, enter: i32, after: i32, field: i32)
+extern fn uni_android_ui_show()
+extern fn uni_android_ui_copy(text: *u8, len: i64)
+extern fn uni_android_ui_paste(len: *i64): *u8
 extern fn uni_android_ui_finish()
 
 // What `uni_android_ui_state` fills, in this order.
@@ -52,6 +56,31 @@ const META_ALT = 2
 const META_CTRL = 4096
 const META_META = 65536
 
+// The kinds of field, as UniInput.java numbers them: what the keyboard shows and learns.
+const FIELD_NONE: i32 = 0
+const FIELD_TEXT: i32 = 1
+const FIELD_EMAIL: i32 = 2
+const FIELD_NUMBER: i32 = 3
+const FIELD_SEARCH: i32 = 4
+/// Those from here on take what is typed as it comes, rather than being edited by the keyboard.
+const FIELD_PASSWORD: i32 = 5
+const FIELD_CODE: i32 = 6
+// What Enter does in it.
+const ENTER_LINE: i32 = 0
+const ENTER_DONE: i32 = 1
+const ENTER_SEND: i32 = 2
+
+/// The focused field as the on-screen keyboard has it: its text, or none where what is typed is
+/// taken as it comes, and what is selected, in bytes.
+struct KeyboardField implements Eq {
+    path: String = ""
+    text: String = ""
+    from: i64 = 0
+    to: i64 = 0
+    kind: i32 = 0
+    enter: i32 = 0
+}
+
 struct Host {
     rt: Runtime
     device: shared gpu.Device
@@ -65,8 +94,11 @@ struct Host {
     visible: bool = true
     /// The window has had its first size, and the first frame is built.
     opened: bool = false
-    /// The keyboard is up for a text field.
-    typing: bool = false
+    /// The focused field as the keyboard last had it, the number it was given (another for each
+    /// field that gets the focus), and the keyboard's last edit that was taken.
+    field: KeyboardField = KeyboardField {}
+    field_number: i64 = 0
+    edit_taken: i64 = 0
     /// The frames presented.
     drawn: i64 = 0
     /// `UNI_UI_FPS=1`: the frames presented in the second so far, when it began, when the
@@ -102,6 +134,9 @@ fn take_window(h: shared mut Host) {
         if window == null {
             return
         }
+        if h.rt.trace {
+            _ = trace_step("window", clock_us())
+        }
         match h.device.window_surface(gpu.NativeWindow.Android(window)) {
             Ok(s) => h.surface = s,
             Err(e) => eprint("ui: {e.message}"),
@@ -131,6 +166,9 @@ fn sync_state(h: shared mut Host) {
     const same_edges = insets.top == was.top && insets.left == was.left && insets.bottom == was.bottom && insets.right == was.right
     if h.opened && width == h.rt.width && height == h.rt.height && scale == h.rt.texts.scale && same_edges && keyboard == h.rt.keyboard && dark == h.rt.dark {
         return
+    }
+    if h.rt.trace {
+        _ = trace_step("window_state", clock_us(), " size={s[ST_WIDTH]}x{s[ST_HEIGHT]} scale={scale} top={insets.top} bottom={insets.bottom} keyboard={keyboard} dark={dark}")
     }
     h.rt.width = width
     h.rt.height = height
@@ -172,7 +210,7 @@ fn set_active(h: shared mut Host, on: bool) {
 /// redraw asked for, or 0.
 fn take_events(h: shared mut Host): i32 {
     var redraw: i32 = 0
-    var e: List<f64> = [0, 0, 0, 0]
+    var e: List<f64> = [0, 0, 0, 0, 0, 0]
     while true {
         var have: i32 = 0
         unsafe {
@@ -208,6 +246,14 @@ fn take_events(h: shared mut Host): i32 {
             6 => {
                 touch_up(mut h.rt, id, x, y)
                 rebuild(h)
+                // A tap in the field that has the keyboard, which Back may have put away.
+                if const f = find(h.rt.tree, h.rt.focus) {
+                    if f.path == h.field.path && h.field.kind != FIELD_NONE && f.frame.contains(x, y) {
+                        unsafe {
+                            uni_android_ui_show()
+                        }
+                    }
+                }
             }
             // The system took the fingers.
             7 => {
@@ -225,9 +271,55 @@ fn take_events(h: shared mut Host): i32 {
             10 => set_active(h, id != 0),
             // The app came on screen, or left it.
             11 => set_visible(h, id != 0),
+            // The keyboard edited the field.
+            12 => {
+                const s = event_text(e[5] as i64)
+                take_typed(h, s, e[2] as i64, e[3] as i64, id, e[4] as i64)
+            }
+            // Text typed where it is taken as it comes.
+            13 => {
+                h.rt.type_text(event_text(e[5] as i64))
+                rebuild(h)
+            }
             _ => {}
         }
     }
+}
+
+/// The text of the event taken last, `len` bytes of it.
+fn event_text(len: i64): String {
+    unsafe {
+        return text_at(uni_android_ui_text(), len)
+    }
+}
+
+/// `len` bytes of text in the C side's memory, as a string of the program's.
+unsafe fn text_at(from: *u8, len: i64): String {
+    var bytes = List<u8>.filled(0, math.max(len, 0))
+    for i in 0..bytes.len {
+        bytes[i] = from[i]
+    }
+    return String.from_utf8_lossy(bytes)
+}
+
+/// The focused field as the keyboard has it now, after its edit `serial`: the text and what is
+/// selected become the field's, as one edit of typing. An edit of a field that has lost the
+/// focus since comes too late.
+fn take_typed(h: shared mut Host, own s: String, from: i64, to: i64, serial: i64, number: i64) {
+    h.edit_taken = serial
+    if number != h.field_number || h.field.kind == FIELD_NONE {
+        return
+    }
+    const f = find(h.rt.tree, h.rt.focus) ?? return
+    if f.path != h.field.path {
+        return
+    }
+    h.field.text = s.copy()
+    h.field.from = from
+    h.field.to = to
+    h.rt.caret_since = h.rt.now
+    h.rt.apply_edit(f.copy(), text.Edit { text: s, selection: text.Selection { anchor: from, focus: to } }, Typing)
+    rebuild(h)
 }
 
 /// Back: what Escape closes here is closed, and the app is left when nothing is.
@@ -392,16 +484,48 @@ fn count_frame(h: shared mut Host) {
     h.fps_gaps.clear()
 }
 
-/// The keyboard comes up while a text field has the focus, and goes when none has.
+/// Tells the keyboard of the focused field when it is not as the keyboard has it: the focus
+/// moved, or the program or a tap changed its text or what is selected. The keyboard comes up
+/// with a field and goes when none has the focus.
 fn sync_keyboard(h: shared mut Host) {
-    const want = editing(h.rt)
-    if want == h.typing {
+    const now = keyboard_field(mut h.rt)
+    if now == h.field {
         return
     }
-    h.typing = want
-    unsafe {
-        uni_android_ui_keyboard(if want { 1 } else { 0 })
+    if now.path != h.field.path || now.kind == FIELD_NONE {
+        h.field_number += 1
     }
+    unsafe {
+        const bytes = now.text.bytes().to_list()
+        const at: *u8 = if bytes.len > 0 { &bytes[0] } else { null }
+        uni_android_ui_field(at, bytes.len, now.from, now.to, now.kind, now.enter, h.edit_taken as i32, h.field_number as i32)
+    }
+    h.field = now
+}
+
+/// The focused field for the keyboard, of kind `FIELD_NONE` when nothing that has the focus
+/// takes text. Its text is there for fields that the keyboard edits.
+fn keyboard_field(mut rt: Runtime): KeyboardField {
+    if !editing(rt) {
+        return KeyboardField {}
+    }
+    const f = find(rt.tree, rt.focus) ?? return KeyboardField {}
+    if f.kind != TextField && f.kind != TextArea {
+        return KeyboardField { path: f.path.copy(), kind: FIELD_CODE, enter: ENTER_LINE }
+    }
+    const kind = match f.style.field {
+        Plain => FIELD_TEXT,
+        Email => FIELD_EMAIL,
+        Password => FIELD_PASSWORD,
+        Number => FIELD_NUMBER,
+        Search => FIELD_SEARCH,
+    }
+    const enter = if f.kind == TextField { ENTER_DONE } else if f.style.enter_sends { ENTER_SEND } else { ENTER_LINE }
+    if kind == FIELD_PASSWORD {
+        return KeyboardField { path: f.path.copy(), kind: kind, enter: enter }
+    }
+    const st = rt.field_state(f)
+    return KeyboardField { path: f.path.copy(), text: f.text.copy(), from: st.sel.start(), to: st.sel.end(), kind: kind, enter: enter }
 }
 
 /// Whether the focus is in something that takes text, as on macOS.
@@ -483,6 +607,40 @@ fn soonest(a: f64, b: f64): f64 {
     return math.max(math.min(a, b), 0.0)
 }
 
+/// Android's clipboard, as the runtime's: text. Files, pictures and rich text stay with the
+/// program that copies them.
+struct AndroidClipboard implements Clipboard {
+    pub fn read_text(self): String? {
+        var len: i64 = 0
+        unsafe {
+            const at = uni_android_ui_paste(&len)
+            if at == null {
+                return None
+            }
+            return text_at(at, len)
+        }
+    }
+
+    pub fn write_text(self, text: str) {
+        const bytes = text.bytes().to_list()
+        unsafe {
+            uni_android_ui_copy(if bytes.len > 0 { &bytes[0] } else { null }, bytes.len)
+        }
+    }
+
+    pub fn read(self): ClipContent {
+        return ClipContent { text: self.read_text() }
+    }
+
+    pub fn write(self, content: ClipContent) {
+        if const t = content.text {
+            self.write_text(t)
+        } else if const u = content.url {
+            self.write_text(u)
+        }
+    }
+}
+
 /// Runs the window until the program closes it, or Android ends the app.
 @blocking
 fn run_window(own rt: Runtime): Result<void> {
@@ -494,6 +652,7 @@ fn run_window(own rt: Runtime): Result<void> {
             return error("there is no window here: an app made with `uni build --app --target android` has one")
         }
     }
+    h.rt.clipboard = Box.new(AndroidClipboard {})
     h.clock = steady_ms()
     var wait = 0.0
     while !h.rt.has_ended() {

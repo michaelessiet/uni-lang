@@ -28,6 +28,9 @@ enum {
     EV_KEY,         /* a key pressed: `id` its code, `a` the modifiers, `b` its character */
     EV_ACTIVE,      /* `id`: whether the window has the focus */
     EV_VISIBLE,     /* `id`: whether the activity is on screen */
+    EV_TYPED,       /* the field's whole text after the keyboard's edit `id`, its selection's ends
+                     * in `a` and `b`, and the field's number in `c` */
+    EV_PLAIN,       /* text typed where it is taken as it comes */
 };
 
 /* What `uni_android_ui_state` fills, in this order. */
@@ -40,6 +43,7 @@ enum { ST_WIDTH, ST_HEIGHT, ST_DENSITY, ST_DARK, ST_TOP, ST_LEFT, ST_BOTTOM, ST_
 #include <android/configuration.h>
 #include <android/input.h>
 #include <android/keycodes.h>
+#include <android/log.h>
 #include <android/looper.h>
 #include <android/native_activity.h>
 #include <android/native_window.h>
@@ -52,9 +56,13 @@ enum { ST_WIDTH, ST_HEIGHT, ST_DENSITY, ST_DARK, ST_TOP, ST_LEFT, ST_BOTTOM, ST_
 #include <time.h>
 #include <unistd.h>
 
+#include "ui_android_dex.h"
+
 typedef struct {
     int32_t kind, id;
-    double a, b;
+    double a, b, c;
+    char *text;     /* `len` bytes, freed once the event after it is taken */
+    int64_t len;
 } ui_event;
 
 static pthread_mutex_t ui_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -76,7 +84,10 @@ static int ui_bars_dark = -1;       /* as the system's bars were last told; the 
 /* ---- The events, from the main thread. */
 
 static void ui_push_locked(ui_event e) {
-    if (!ui_open) return;
+    if (!ui_open) {
+        free(e.text);
+        return;
+    }
     /* A finger's moves that the program has not taken yet are one move, to where it is now. */
     if (e.kind == EV_MOVE) {
         for (int i = ui_have - 1; i >= 0; i--) {
@@ -91,7 +102,10 @@ static void ui_push_locked(ui_event e) {
     if (ui_have == ui_cap) {
         int cap = ui_cap ? ui_cap * 2 : 64;
         ui_event *more = malloc((size_t)cap * sizeof *more);
-        if (!more) return;
+        if (!more) {
+            free(e.text);
+            return;
+        }
         for (int i = 0; i < ui_have; i++) more[i] = ui_events[(ui_at + i) % ui_cap];
         free(ui_events);
         ui_events = more;
@@ -301,6 +315,120 @@ static void ui_stopped(ANativeActivity *activity) {
     ui_push((ui_event){.kind = EV_VISIBLE, .id = 0});
 }
 
+/* ---- The on-screen keyboard and the clipboard: UniInput.java, which Android's keyboards talk
+ * to, loaded from the program. Without it (should it ever not load) the window has no on-screen
+ * keyboard, and the log says why. */
+
+static JavaVM *ui_vm;
+static jclass ui_input; /* dev.uni.ui.UniInput, or null */
+static jmethodID ui_input_state, ui_input_show, ui_input_copy, ui_input_paste;
+
+/* A byte array's bytes, in memory of their own, and how many in `len`. */
+static char *ui_bytes(JNIEnv *env, jbyteArray from, int64_t *len) {
+    jsize n = (*env)->GetArrayLength(env, from);
+    char *out = malloc((size_t)n + 1);
+    *len = out ? n : 0;
+    if (out) (*env)->GetByteArrayRegion(env, from, 0, n, (jbyte *)out);
+    return out;
+}
+
+static void JNICALL ui_java_typed(JNIEnv *env, jclass cls, jbyteArray text, jint from, jint to, jint serial, jint field) {
+    (void)cls;
+    ui_event e = {.kind = EV_TYPED, .id = serial, .a = from, .b = to, .c = field};
+    e.text = ui_bytes(env, text, &e.len);
+    ui_push(e);
+}
+
+static void JNICALL ui_java_plain(JNIEnv *env, jclass cls, jbyteArray text) {
+    (void)cls;
+    ui_event e = {.kind = EV_PLAIN};
+    e.text = ui_bytes(env, text, &e.len);
+    ui_push(e);
+}
+
+static void JNICALL ui_java_key(JNIEnv *env, jclass cls, jint code) {
+    (void)env, (void)cls;
+    ui_push((ui_event){.kind = EV_KEY, .id = code});
+}
+
+static void JNICALL ui_java_insets(JNIEnv *env, jclass cls) {
+    (void)env, (void)cls;
+    /* On the main thread, where the activity goes away too. */
+    if (ui_activity) ui_read(ui_activity);
+}
+
+/* Says why the class did not load, with Java's own words for it. */
+static void ui_input_failed(JNIEnv *env, const char *what) {
+    __android_log_print(ANDROID_LOG_ERROR, "uni", "ui: no on-screen keyboard: %s", what);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+    }
+}
+
+/* Loads the class, once, and puts its view in the activity's window. */
+static void ui_input_made(ANativeActivity *activity) {
+    JNIEnv *env = activity->env;
+    ui_vm = activity->vm;
+    if ((*env)->PushLocalFrame(env, 16) != 0) {
+        (*env)->ExceptionClear(env);
+        return;
+    }
+    if (!ui_input) {
+        jobject dex = (*env)->NewDirectByteBuffer(env, (void *)uni_android_dex, sizeof uni_android_dex);
+        jclass loaders = (*env)->FindClass(env, "dalvik/system/InMemoryDexClassLoader");
+        jmethodID make = loaders ? (*env)->GetMethodID(env, loaders, "<init>", "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V") : NULL;
+        jobject parent = ui_get(env, activity->clazz, "getClassLoader", "()Ljava/lang/ClassLoader;");
+        jobject loader = dex && make ? (*env)->NewObject(env, loaders, make, dex, parent) : NULL;
+        jmethodID load = loader ? (*env)->GetMethodID(env, loaders, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") : NULL;
+        jclass cls = load ? (*env)->CallObjectMethod(env, loader, load, (*env)->NewStringUTF(env, "dev.uni.ui.UniInput")) : NULL;
+        if (!cls || (*env)->ExceptionCheck(env)) {
+            ui_input_failed(env, "its class does not load");
+        } else {
+            JNINativeMethod natives[] = {
+                {"typed", "([BIIII)V", (void *)ui_java_typed},
+                {"plain", "([B)V", (void *)ui_java_plain},
+                {"key", "(I)V", (void *)ui_java_key},
+                {"insets", "()V", (void *)ui_java_insets},
+            };
+            int bound = (*env)->RegisterNatives(env, cls, natives, 4) == 0;
+            ui_input_state = (*env)->GetStaticMethodID(env, cls, "state", "([BIIIIII)V");
+            ui_input_show = ui_input_state ? (*env)->GetStaticMethodID(env, cls, "show", "()V") : NULL;
+            ui_input_copy = ui_input_show ? (*env)->GetStaticMethodID(env, cls, "copy", "([B)V") : NULL;
+            ui_input_paste = ui_input_copy ? (*env)->GetStaticMethodID(env, cls, "paste", "()[B") : NULL;
+            if (!bound || !ui_input_paste) ui_input_failed(env, "its class lacks a method");
+            else ui_input = (*env)->NewGlobalRef(env, cls);
+        }
+    }
+    if (ui_input) {
+        jmethodID make = (*env)->GetStaticMethodID(env, ui_input, "make", "(Landroid/app/Activity;)V");
+        if (make) (*env)->CallStaticVoidMethod(env, ui_input, make, activity->clazz);
+        if (!make || (*env)->ExceptionCheck(env)) ui_input_failed(env, "its view was not made");
+    }
+    (*env)->PopLocalFrame(env, NULL);
+}
+
+/* Java, on the program's thread: attached once, for as long as the thread lives. */
+static JNIEnv *ui_java(void) {
+    static __thread JNIEnv *env;
+    if (!env && ui_vm && ui_input) {
+        JNIEnv *got = NULL;
+        if ((*ui_vm)->AttachCurrentThreadAsDaemon(ui_vm, &got, NULL) == JNI_OK) env = got;
+    }
+    return env;
+}
+
+/* A new byte array with these bytes, or null. */
+static jbyteArray ui_array(JNIEnv *env, const uint8_t *from, int64_t len) {
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)len);
+    if (out && len > 0) (*env)->SetByteArrayRegion(env, out, 0, (jsize)len, (const jbyte *)from);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return NULL;
+    }
+    return out;
+}
+
 /* The activity was made (android_app.c, before the program starts): its calls come here. */
 void uni_android_ui_created(ANativeActivity *activity) {
     pthread_mutex_lock(&ui_lock);
@@ -317,6 +445,7 @@ void uni_android_ui_created(ANativeActivity *activity) {
     activity->callbacks->onWindowFocusChanged = ui_focus;
     activity->callbacks->onStart = ui_started;
     activity->callbacks->onStop = ui_stopped;
+    ui_input_made(activity);
     ui_read(activity);
 }
 
@@ -442,8 +571,8 @@ void uni_android_ui_wait(int64_t ms, int32_t refresh, int64_t *refresh_ns) {
     }
     ui_refresh_ns = 0;
     int timeout = ms < 0 ? -1 : ms > 3600000 ? 3600000 : (int)ms;
-    int got = ALooper_pollOnce(timeout, NULL, NULL, NULL);
-    while (got >= 0 || got == ALOOPER_POLL_CALLBACK) got = ALooper_pollOnce(0, NULL, NULL, NULL);
+    /* Once: a descriptor that is ready stays so until it is read, which the program does next. */
+    ALooper_pollOnce(timeout, NULL, NULL, NULL);
     *refresh_ns = ui_refresh_ns;
 }
 
@@ -454,7 +583,10 @@ int64_t uni_android_ui_now(void) {
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
-/* Takes the next event into `out`: its kind, id, and the two numbers; 0 when there is none. */
+static char *ui_taken; /* the text of the event taken last; the program's thread's */
+
+/* Takes the next event into `out`: its kind, id, the three numbers and how long its text is;
+ * 0 when there is none. */
 int32_t uni_android_ui_next(double *out) {
     pthread_mutex_lock(&ui_lock);
     int have = ui_have > 0;
@@ -466,6 +598,10 @@ int32_t uni_android_ui_next(double *out) {
         out[1] = e.id;
         out[2] = e.a;
         out[3] = e.b;
+        out[4] = e.c;
+        out[5] = (double)e.len;
+        free(ui_taken);
+        ui_taken = e.text;
     } else {
         uint64_t n;
         (void)!read(ui_wake, &n, sizeof n);
@@ -473,6 +609,9 @@ int32_t uni_android_ui_next(double *out) {
     pthread_mutex_unlock(&ui_lock);
     return have;
 }
+
+/* The text of the event taken last, until the next is. */
+const void *uni_android_ui_text(void) { return ui_taken; }
 
 /* Asks the display for its fastest refresh for this window (Android 11 and later: without it a
  * screen that can go faster stays at 60). */
@@ -520,14 +659,53 @@ void uni_android_ui_state(double *out) {
     pthread_mutex_unlock(&ui_lock);
 }
 
-/* Shows the on-screen keyboard, or hides it. */
-void uni_android_ui_keyboard(int32_t on) {
-    pthread_mutex_lock(&ui_lock);
-    if (ui_activity) {
-        if (on) ANativeActivity_showSoftInput(ui_activity, ANATIVEACTIVITY_SHOW_SOFT_INPUT_FORCED);
-        else ANativeActivity_hideSoftInput(ui_activity, 0);
+/* The focused field as the on-screen keyboard is to see it (UniInput.state): `len` bytes of
+ * text, those from `from` to `to` selected, its kind (0 for no field, and no keyboard), what
+ * Enter does, the keyboard's last edit it has taken, and its number. */
+void uni_android_ui_field(const uint8_t *text, int64_t len, int64_t from, int64_t to, int32_t kind, int32_t enter, int32_t after, int32_t field) {
+    JNIEnv *env = ui_java();
+    jbyteArray a = env ? ui_array(env, text, len) : NULL;
+    if (!a) return;
+    (*env)->CallStaticVoidMethod(env, ui_input, ui_input_state, a, (jint)from, (jint)to, (jint)kind, (jint)enter, (jint)after, (jint)field);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, a);
+}
+
+/* Shows the on-screen keyboard again for the focused field, as a tap in it asks. */
+void uni_android_ui_show(void) {
+    JNIEnv *env = ui_java();
+    if (!env) return;
+    (*env)->CallStaticVoidMethod(env, ui_input, ui_input_show);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+}
+
+/* Gives the clipboard `len` bytes of text. */
+void uni_android_ui_copy(const uint8_t *text, int64_t len) {
+    JNIEnv *env = ui_java();
+    jbyteArray a = env ? ui_array(env, text, len) : NULL;
+    if (!a) return;
+    (*env)->CallStaticVoidMethod(env, ui_input, ui_input_copy, a);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, a);
+}
+
+/* The clipboard's text, its length in `len`: freed by the next call. Null when it has none. */
+const void *uni_android_ui_paste(int64_t *len) {
+    static char *last;
+    free(last);
+    last = NULL;
+    *len = 0;
+    JNIEnv *env = ui_java();
+    if (!env) return NULL;
+    jbyteArray a = (*env)->CallStaticObjectMethod(env, ui_input, ui_input_paste);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return NULL;
     }
-    pthread_mutex_unlock(&ui_lock);
+    if (!a) return NULL;
+    last = ui_bytes(env, a, len);
+    (*env)->DeleteLocalRef(env, a);
+    return last;
 }
 
 /* Leaves the app, as Back does when nothing in it takes it. */
@@ -561,7 +739,20 @@ void uni_android_ui_state(double *out) {
     for (int i = 0; i < ST_COUNT; i++) out[i] = 0;
 }
 
-void uni_android_ui_keyboard(int32_t on) { (void)on; }
+void uni_android_ui_field(const uint8_t *text, int64_t len, int64_t from, int64_t to, int32_t kind, int32_t enter, int32_t after, int32_t field) {
+    (void)text, (void)len, (void)from, (void)to, (void)kind, (void)enter, (void)after, (void)field;
+}
+
+void uni_android_ui_show(void) {}
+
+const void *uni_android_ui_text(void) { return 0; }
+
+void uni_android_ui_copy(const uint8_t *text, int64_t len) { (void)text, (void)len; }
+
+const void *uni_android_ui_paste(int64_t *len) {
+    *len = 0;
+    return 0;
+}
 
 void uni_android_ui_finish(void) {}
 

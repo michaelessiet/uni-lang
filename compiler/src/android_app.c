@@ -37,6 +37,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -401,6 +402,19 @@ static void uni_android_temp(const char *own) {
     if (mkdir(path, 0700) == 0 || errno == EEXIST) setenv("TMPDIR", path, 0);
 }
 
+/* Environment variables for the next time the app opens, where nothing starts it from a shell:
+   `adb shell setprop debug.uni.env UNI_UI_TRACE=1,UNI_UI_FPS=1`. */
+static void uni_android_environment(void) {
+    char all[PROP_VALUE_MAX] = "";
+    __system_property_get("debug.uni.env", all);
+    for (char *rest = all, *one; (one = strsep(&rest, ","));) {
+        char *is = strchr(one, '=');
+        if (!is) continue;
+        *is = 0;
+        setenv(one, is + 1, 1);
+    }
+}
+
 __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t saved_size) {
     (void)saved;
     (void)saved_size;
@@ -424,6 +438,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     pthread_mutex_unlock(&uni_android_lock);
     if (again) return;
     uni_android_assets = activity->assetManager;
+    uni_android_environment();
     /* Files the program writes go in the app's own folder; the current folder is `/`. */
     if (activity->internalDataPath) {
         mkdir(activity->internalDataPath, 0700);
