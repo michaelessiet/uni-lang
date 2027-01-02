@@ -1950,23 +1950,40 @@ fn android_menu_on_a_device() {
     };
     let pause = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
     let density = adb(&["shell", "wm", "density"]).split_whitespace().last().unwrap().parse::<f64>().unwrap() / 160.0;
-    // A button of a page of Android's own, by its words: pressed where Android says that it is.
-    let press = |words: &str| {
+    let screen = || {
+        let out = Command::new("adb").args(["exec-out", "screencap"]).output().unwrap().stdout;
+        let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().unwrap()) as usize;
+        let (w, h) = (word(0), word(4));
+        (w, out[out.len() - w * h * 4..].to_vec())
+    };
+    // Presses in the toolbar, which Android draws in a window of its own: it is what came between two
+    // heights of the screen, `plain` before. `at` says where across it, from its left edge (0) to its
+    // right one (1), and `pixels` how much further.
+    let press = |plain: &(usize, Vec<u8>), from: f64, to: f64, at: f64, further: f64| {
         let started = std::time::Instant::now();
         loop {
-            let _ = Command::new("adb").args(["shell", "uiautomator", "dump", "/data/local/tmp/uni.xml"]).output();
-            let page = text(&Command::new("adb").args(["shell", "cat", "/data/local/tmp/uni.xml"]).output().unwrap().stdout);
-            let at = page.split("<node ").find(|n| n.to_lowercase().contains(&format!("text=\"{}\"", words.to_lowercase()))).and_then(|n| {
-                let b: Vec<i64> = n.split_once("bounds=\"")?.1.split_once('"')?.0.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
-                (b.len() == 4).then(|| ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2))
-            });
-            if let Some((x, y)) = at {
-                println!("{} is at {}, {}", words, x, y);
-                adb(&["shell", "input", "tap", &x.to_string(), &y.to_string()]);
+            pause(1000);
+            let (w, now) = screen();
+            let rows = (from * density) as usize..(to * density) as usize;
+            let differs = |x: usize, y: usize| (0..3).any(|c| now[(y * w + x) * 4 + c].abs_diff(plain.1[(y * w + x) * 4 + c]) > 60);
+            let (mut left, mut right, mut top, mut bottom) = (w, 0, usize::MAX, 0);
+            for y in rows.clone() {
+                for x in 0..w {
+                    if differs(x, y) {
+                        (left, right, top, bottom) = (left.min(x), right.max(x), top.min(y), bottom.max(y));
+                    }
+                }
+            }
+            if right > left + (20.0 * density) as usize && bottom > top {
+                for y in (rows.start..rows.end).step_by((4.0 * density) as usize) {
+                    println!("{}", (0..w).step_by((4.0 * density) as usize).map(|x| if (0..(4.0 * density) as usize).any(|i| (0..(4.0 * density) as usize).any(|j| differs((x + i).min(w - 1), y + j))) { '#' } else { '.' }).collect::<String>());
+                }
+                let x = left as f64 + (right - left) as f64 * at + further * density;
+                println!("the toolbar's words are from {} to {} across, {} to {} down; pressed at {}", left, right, top, bottom, x);
+                adb(&["shell", "input", "tap", &(x as i64).to_string(), &((top + bottom) / 2).to_string()]);
                 return;
             }
-            assert!(started.elapsed() < std::time::Duration::from_secs(30), "no `{}` to press in\n{}\nand the device:\n{}", words, page, all());
-            pause(500);
+            assert!(started.elapsed() < std::time::Duration::from_secs(20), "no toolbar came:\n{}", all());
         }
     };
     adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
@@ -1977,12 +1994,16 @@ fn android_menu_on_a_device() {
         let (x, y) = (format!("{}", (40.0 * density) as i64), format!("{}", (y * density) as i64));
         adb(&["shell", "input", "swipe", &x, &y, &x, &y, "900"]);
     };
+    // Above the first field there is nothing but the toolbar, then, and over the second only what was
+    // drawn before. The last word is Select all, then the first is Cut, and at last there is only Paste.
+    let plain = screen();
     hold(184.0 + 30.0);
-    press("Select all");
-    press("Cut");
+    press(&plain, 30.0, 180.0, 1.0, -6.0);
+    press(&plain, 30.0, 180.0, 0.0, 6.0);
     wait("one <>");
+    let plain = screen();
     hold(334.0 + 30.0);
-    press("Paste");
+    press(&plain, 250.0, 330.0, 0.5, 0.0);
     wait("two <hello there>");
     if let Ok(to) = std::env::var("UNI_ANDROID_PICTURES") {
         std::fs::create_dir_all(&to).unwrap();
