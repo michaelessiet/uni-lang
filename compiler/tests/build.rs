@@ -1036,6 +1036,93 @@ fn android_app_on_a_device() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Java of an app's own in its APK (`[app.android] code`, tests/app/android/Hello.java), which C of
+/// the app's calls, and which calls it back. Only where `UNI_ANDROID_DEVICE=1`, as
+/// `android_app_on_a_device`. §19/app-android
+#[test]
+fn android_code_on_a_device() {
+    if std::env::var("UNI_ANDROID_DEVICE").map(|v| v != "1").unwrap_or(true) {
+        skipped!("no device (UNI_ANDROID_DEVICE=1 says adb has one)");
+        return;
+    }
+    let dir = scratch("android-code");
+    let notes = android_project(&dir);
+    std::fs::copy(root().join("compiler/tests/app/android/hello.dex"), notes.join("hello.dex")).unwrap();
+    let table = std::fs::read_to_string(notes.join("uni.toml")).unwrap();
+    std::fs::write(notes.join("uni.toml"), format!("{}code = \"hello.dex\"\nbackup = false\n\n[native.target.android]\nsources = [\"hello.c\"]\n", table)).unwrap();
+    std::fs::write(
+        notes.join("hello.c"),
+        r#"#include <android/native_activity.h>
+#include <string.h>
+
+ANativeActivity *uni_android_app(void);
+
+static jstring asked(JNIEnv *env, jclass c) {
+    (void)c;
+    return (*env)->NewStringUTF(env, "hello");
+}
+
+/* What Java answers, or why it did not. */
+void hello_word(char *out, int cap) {
+    ANativeActivity *a = uni_android_app();
+    JNIEnv *env;
+    strlcpy(out, "no activity", cap);
+    if (!a || (*a->vm)->AttachCurrentThread(a->vm, &env, NULL) != JNI_OK) return;
+    jclass c = (*env)->GetObjectClass(env, a->clazz);
+    jobject loader = (*env)->CallObjectMethod(env, a->clazz, (*env)->GetMethodID(env, c, "getClassLoader", "()Ljava/lang/ClassLoader;"));
+    jclass l = (*env)->GetObjectClass(env, loader);
+    jclass hello = (*env)->CallObjectMethod(env, loader, (*env)->GetMethodID(env, l, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;"), (*env)->NewStringUTF(env, "dev.example.notes.Hello"));
+    JNINativeMethod m = {"asked", "()Ljava/lang/String;", (void *)asked};
+    strlcpy(out, "no class", cap);
+    if (!(*env)->ExceptionCheck(env) && hello && (*env)->RegisterNatives(env, hello, &m, 1) == 0) {
+        jstring s = (*env)->CallStaticObjectMethod(env, hello, (*env)->GetStaticMethodID(env, hello, "word", "(Landroid/app/Activity;)Ljava/lang/String;"), a->clazz);
+        const char *words = s ? (*env)->GetStringUTFChars(env, s, NULL) : NULL;
+        strlcpy(out, words ? words : "no word", cap);
+        if (words) (*env)->ReleaseStringUTFChars(env, s, words);
+    }
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+    }
+    (*a->vm)->DetachCurrentThread(a->vm);
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        notes.join("main.uni"),
+        "extern fn hello_word(out: *u8, cap: i32)\n\nfn main() {\n    var b = List<u8>.filled(0, 200)\n    unsafe {\n        hello_word(&b[0], 200)\n    }\n    var n = 0\n    while b[n] != 0 {\n        n += 1\n    }\n    print(String.from_utf8_lossy(b[0..n]))\n    print(\"done\")\n}\n",
+    )
+    .unwrap();
+    let adb = |args: &[&str]| {
+        let out = Command::new("adb").args(args).output().unwrap();
+        assert!(out.status.success(), "adb {:?}: {}{}", args, text(&out.stdout), text(&out.stderr));
+        text(&out.stdout)
+    };
+    let triple = if adb(&["shell", "getprop", "ro.product.cpu.abi"]).trim() == "x86_64" { "x86_64-linux-android" } else { "aarch64-linux-android" };
+    let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "notes", "--app", "--target", triple]).current_dir(&dir).env("ANDROID_USER_HOME", dir.join("android-home")).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let apk = std::fs::read(dir.join("Notes.apk")).unwrap();
+    assert!(zip_entries(&apk).iter().any(|e| e.0 == "classes.dex" && e.2.starts_with(b"dex\n")));
+    let _ = Command::new("adb").args(["uninstall", "dev.example.notes"]).output();
+    adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
+    assert!(!adb(&["shell", "dumpsys", "package", "dev.example.notes"]).contains("ALLOW_BACKUP"));
+    let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
+    adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
+    let started = std::time::Instant::now();
+    loop {
+        let log = adb(&["logcat", "-d", "-T", &since, "-v", "raw", "-s", "Notes:*"]);
+        if log.lines().any(|l| l.trim() == "done") {
+            assert!(log.lines().any(|l| l.trim() == "hello from dev.example.notes"), "{}\n{}", log, adb(&["logcat", "-d", "-T", &since]));
+            break;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "the app did not finish:\n{}", adb(&["logcat", "-d", "-T", &since]));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let _ = adb(&["uninstall", "dev.example.notes"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What an app does on a device while its program runs: it answers touch (Android calls an app
 /// that leaves input unanswered for five seconds not responding), Back stops the program with
 /// SIGTERM, and a panic ends the app with its message in the log, without Android opening it

@@ -13,6 +13,8 @@ A pull request that a program could notice adds a line under "Unreleased".
 
 - A `ui` `Text` of code takes the theme's colours for its pieces with `.highlighted(pieces)`, as an
   editor's text does from a highlighter, for far less than a `Span` for each piece.
+- An Android app can hold Java classes of its own, compiled, for its native code to call
+  (`[app.android] code`), and keep its files out of the phone's backup (`backup = false`).
 
 ## 0.2.0
 

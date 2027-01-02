@@ -9,6 +9,8 @@
 //! icon_background = "#1E1E2E"
 //! keystore = "android/release.jks"     # by default the debug key, as Android Studio's
 //! key_alias = "release"
+//! code = "android/classes.dex"         # Java of the app's own, compiled, for its native code
+//! backup = false                       # Android does not copy the app's files to a backup
 //! ```
 //!
 //! The program is built as a library, `lib/<abi>/libmain.so`, for Android's own NativeActivity,
@@ -204,7 +206,7 @@ const CONFIG_CHANGES: &[(&str, u32)] = &[
 ];
 
 /// `AndroidManifest.xml`, for the SDK's Android platform `platform`. The activity is Android's
-/// own NativeActivity, so the APK holds no code but the library.
+/// own NativeActivity, so the APK holds no code but the library and the app's `code`.
 pub fn manifest(app: &App, with_icon: bool, platform: u32) -> String {
     let mut s = format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"{}\">\n", xml(&app.id));
     for p in &app.android.permissions {
@@ -214,7 +216,10 @@ pub fn manifest(app: &App, with_icon: bool, platform: u32) -> String {
     if with_icon {
         s.push_str(" android:icon=\"@mipmap/ic_launcher\"");
     }
-    s.push_str(" android:hasCode=\"false\" android:extractNativeLibs=\"false\">\n");
+    if app.android.backup == Some(false) {
+        s.push_str(" android:allowBackup=\"false\"");
+    }
+    s.push_str(&format!(" android:hasCode=\"{}\" android:extractNativeLibs=\"false\">\n", app.android.code.is_some()));
     s.push_str("        <activity android:name=\"android.app.NativeActivity\" android:exported=\"true\" android:label=\"@string/app_name\"\n");
     let changes: Vec<&str> = CONFIG_CHANGES.iter().filter(|(_, since)| *since <= platform).map(|(name, _)| *name).collect();
     s.push_str(&format!("            android:configChanges=\"{}\">\n", changes.join("|")));
@@ -455,7 +460,11 @@ pub fn package(p: &Parts, out: &Path) -> Result<(), String> {
     }
     link.push(s(&compiled));
     run(&p.sdk.tool("aapt2"), &link, &[])?;
-    let apk = std::fs::read(&linked).map_err(|e| format!("cannot read {}: {}", linked.display(), e))?;
+    let mut apk = std::fs::read(&linked).map_err(|e| format!("cannot read {}: {}", linked.display(), e))?;
+    if let Some(path) = &p.app.android.code {
+        let code = std::fs::read(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+        apk = zip_add_stored(&apk, "classes.dex", &code)?;
+    }
     let library = std::fs::read(p.library).map_err(|e| format!("cannot read {}: {}", p.library.display(), e))?;
     let unaligned = p.work.join("unaligned.apk");
     write(&unaligned, &zip_add_stored(&apk, &format!("lib/{}/libmain.so", p.abi), &library)?)?;
@@ -521,7 +530,12 @@ mod tests {
         assert!(m.contains("android:icon=\"@mipmap/ic_launcher\""));
         assert!(m.contains("android:name=\"android.app.NativeActivity\"") && m.contains("android:value=\"main\""));
         assert!(m.contains("android:hasCode=\"false\""));
-        assert!(!manifest(&a, false, 35).contains("android:icon"));
+        assert!(!manifest(&a, false, 35).contains("android:icon") && !m.contains("allowBackup"));
+        a.android.code = Some("classes.dex".into());
+        a.android.backup = Some(false);
+        let coded = manifest(&a, true, 35);
+        assert!(coded.contains("android:hasCode=\"true\"") && coded.contains("android:allowBackup=\"false\""));
+        a.android = Android { permissions: a.android.permissions.clone(), ..Android::default() };
         // Every change a person can make is handled, as far as the platform knows its name.
         for change in ["orientation", "screenSize", "uiMode", "fontScale", "fontWeightAdjustment", "colorMode", "touchscreen", "mcc|mnc", "locale", "grammaticalGender"] {
             assert!(m.contains(change), "{} is not in {}", change, m);
