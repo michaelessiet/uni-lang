@@ -942,10 +942,19 @@ fn spoken_element(h: shared mut Host, path: str): apple.NSObject {
         return e.copy()
     }
     unsafe {
-        const e = UniSpokenElement.new(host: h, path: path.copy())
-        if const v = h.view {
-            e.as_UIAccessibilityElement().setAccessibilityContainer(Some(v.as_NSObject()))
+        // Made as `new` makes it, but with the view it is in: UIKit refuses a plain `init` of an
+        // accessibility element (an exception, which ends the app when VoiceOver or a test asks).
+        const cls = UniSpokenElement.objc_class()
+        const obj = __objc<*void>(c"send:alloc", cls)
+        const fields = alloc<ObjcFields_UniSpokenElement>(1)
+        fields.* = ObjcFields_UniSpokenElement { objc_self: obj, host: h, path: path.copy() }
+        __objc<void>(c"set_fields:UniSpokenElement", obj, cls, fields)
+        const container = if const v = h.view { v.raw() } else { null }
+        const done = __objc<*void>(c"send:initWithAccessibilityContainer:", obj, container)
+        if done == null {
+            panic("an accessibility element couldn't be made")
         }
+        const e = UniSpokenElement.from_owned(done)
         const o = e.as_NSObject()
         h.spoken_elements[path.copy()] = o.copy()
         return o
