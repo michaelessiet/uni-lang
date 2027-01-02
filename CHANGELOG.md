@@ -38,6 +38,8 @@ A pull request that a program could notice adds a line under "Unreleased".
   button pressed while typing leaves the keyboard up, and the caret blinks.
 - Text typed in a `ui` window on an iPhone is corrected and predicted by its keyboard, and can be
   dictated or composed with an input method. A field's `kind` chooses the keyboard.
+- A `ui` view keeps the focus out of itself with `.focus_disabled(on)`, as a page behind a drawer should:
+  the keyboard of a phone goes.
 
 ## 0.2.0
 

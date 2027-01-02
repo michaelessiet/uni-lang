@@ -762,6 +762,8 @@ struct Style {
     /// Tab stops at it once, and the arrow keys move between the controls inside
     /// (`.focus_group()`).
     focus_group: bool = false
+    /// Nothing in it takes the focus (`.focus_disabled()`).
+    focus_barred: bool = false
 }
 
 /// The size of the icon before a text field's text.
@@ -2108,6 +2110,15 @@ pub struct View<S> {
     pub fn focus_group(own self): View<S> {
         var v = self
         v.style.focus_group = true
+        return v
+    }
+
+    /// While `disabled`, nothing inside this view has the focus or takes it, by a click, by Tab or
+    /// by asking: for a page that lies behind a drawer or a sheet of the program's own. A text
+    /// field in it that has the focus gives it up, and on a phone the keyboard goes.
+    pub fn focus_disabled(own self, disabled: bool = true): View<S> {
+        var v = self
+        v.style.focus_barred = disabled
         return v
     }
 
@@ -5347,6 +5358,9 @@ struct Runtime {
     /// An element with `autofocus: true` takes the focus when it appears, and one with
     /// `focused:` when that becomes true; one with both, both times.
     fn autofocus(mut self) {
+        if self.focus.len > 0 && focus_barred_at(self.tree, self.focus) {
+            self.set_focus("")
+        }
         var asking: List<String> = []
         autofocus_paths(self.tree, mut asking)
         var fresh: Set<String> = Set<String> {}
@@ -7503,17 +7517,33 @@ fn focusable_at(n: Node, path: str): String {
     }
     var cur = n.copy()
     for i in trail {
+        if cur.style.focus_barred {
+            return ""
+        }
         cur = cur.children[i].copy()
         if focusable(cur) {
             best = cur.path.copy()
         }
     }
-    return best
+    return if cur.style.focus_barred { "".copy() } else { best }
+}
+
+/// Whether the element at `path` is in a view that bars the focus (`.focus_disabled()`).
+fn focus_barred_at(n: Node, path: str): bool {
+    var trail: List<i64> = []
+    return find_path(n, path, mut trail) && focus_barred_along(n, trail, 0)
+}
+
+fn focus_barred_along(n: Node, trail: [i64], at: i64): bool {
+    return n.style.focus_barred || (at < trail.len && focus_barred_along(n.children[trail[at]], trail, at + 1))
 }
 
 /// The elements that ask for the focus: with `autofocus`, by their path; with `focused:` true, by
 /// that and "\tfocused", so that one with both is seen to ask again.
 fn autofocus_paths(n: Node, mut out: List<String>) {
+    if n.style.focus_barred {
+        return
+    }
     if n.style.autofocus && focusable(n) {
         out.push(n.path.copy())
     }
@@ -7539,6 +7569,9 @@ fn focusable(n: Node): bool {
 }
 
 fn focusables(n: Node, mut out: List<String>) {
+    if n.style.focus_barred {
+        return
+    }
     if focusable(n) {
         out.push(n.path.copy())
     }

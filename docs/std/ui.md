@@ -161,6 +161,7 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.drag_source(files:, text:, url:, picture:)`, `.on_drag_end(handler)` | Lets the view be dragged out of the window, offering what it is given; told whether it was taken ([below](#file-dialogs-and-dragging)) |
 | `.accessibility(role:, label:, value:, checked:, selected:, heading:, hidden:)` | What a screen reader is told the view is, where its kind does not say ([below](#accessibility)) |
 | `.focus_group()` | The controls inside are one stop for Tab, and the arrow keys move between them ([below](#focus-and-keys)) |
+| `.focus_disabled(on)` | While `on`, nothing inside has the focus or takes it: a page behind a drawer ([below](#focus-and-keys)) |
 | `.arriving()` | Words added to the end of the view's texts fade in one after another ([below](#motion)) |
 | `.at(x, y)` | Puts a child of a `Stack` at a point from the stack's top left corner, at its own size, as a card on a board or a pin on a map is; partly or wholly outside it too, where the stack cuts it to its box (`compiler/tests/programs/ui_board.uni`) |
 | `.animated(curve: Spring, delay: 0)` | Changes of position, size, opacity and background move instead of jumping |
@@ -1241,6 +1242,9 @@ as on macOS: what is typed once the menu closes goes on where it was.
   Tab goes on to what follows the view. It is for a segmented control, a row of tabs, a
   toolbar, and the row of small buttons under each item of a list, which would otherwise each
   be a stop.
+- **No focus.** `.focus_disabled(self.listing)` on a view keeps the focus out of it while the value is true: a text field
+  in it that has the focus gives it up, and on a phone the keyboard goes. It is for a page behind a
+  drawer or a sheet that the program draws itself; a `Dialog` holds the focus already.
 - **The focus ring** is drawn outside the focused control, 2 wide in the theme's `ring`
   colour and a point clear of the control, so that it shows around one filled with that
   colour (a switch that is on); only when the keyboard moved the focus: a click focuses

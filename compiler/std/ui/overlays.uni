@@ -509,6 +509,9 @@ fn track_layers(mut rt: Runtime) {
 
 /// The elements that take the focus, in order, leaving out those in layers.
 fn focusables_outside_layers(n: Node, mut out: List<String>) {
+    if n.style.focus_barred {
+        return
+    }
     if focusable(n) {
         out.push(n.path.copy())
     }
@@ -523,6 +526,9 @@ fn focusables_outside_layers(n: Node, mut out: List<String>) {
 /// controls of a focus group (`.focus_group()`) one only. `layers` says whether to go into the
 /// layers under `n`, as inside a dialog.
 fn tab_stops(n: Node, focus: str, layers: bool, mut out: List<String>) {
+    if n.style.focus_barred {
+        return
+    }
     if n.style.focus_group {
         var members: List<String> = []
         var chosen: List<String> = []
