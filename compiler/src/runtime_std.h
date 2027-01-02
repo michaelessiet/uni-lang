@@ -1776,7 +1776,8 @@ typedef struct uni_atls {
     atomic_int refs;      /* the program's handle, and the thread */
     atomic_int state;     /* 0 shaking hands, 1 ready, 2 failed */
     int app;              /* the program's end of the pair */
-    int notify[2];        /* a byte when the handshake has ended, either way */
+    int notify[2];        /* a byte when the handshake has ended, either way: the end the program
+                             waits on, its own to close, and the thread's */
     char reason[512];
     char alpn_got[256];   /* the protocol the server chose, or empty */
 } uni_atls;
@@ -1791,7 +1792,6 @@ static const char *uni_android_tls(int server, int program, void *session, const
 
 static void uni_atls_unref(uni_atls *s) {
     if (atomic_fetch_sub(&s->refs, 1) != 1) return;
-    close(s->notify[0]);
     close(s->notify[1]);
     free(s);
 }
@@ -1804,7 +1804,7 @@ static void uni_atls_settle(uni_atls *s, int state, const char *what) {
     else snprintf(s->reason, sizeof s->reason, "%s", what ? what : "the handshake failed");
     atomic_store(&s->state, state);
     char b = 1;
-    (void)!write(s->notify[1], &b, 1);
+    (void)!send(s->notify[1], &b, 1, MSG_NOSIGNAL);
 }
 
 /* Starts TLS over the connected socket `fd` to `host`; the session, or NULL with `err` set. */
@@ -1867,9 +1867,11 @@ static uni_atls *uni_atls_start(int64_t fd, uni_str host, int64_t check, uni_str
  * the program wrote still goes out, and the thread ends. */
 static void uni_atls_release(uni_atls *s) {
     if (!s) return;
-    int app = s->app;
-    s->app = -1;
-    if (app >= 0) uni_close(app);
+    /* Both with `uni_close`, as the program's loop may have waited on them: closed from the
+     * thread, the next descriptor with the same number would never wake it. */
+    if (s->app >= 0) uni_close(s->app);
+    uni_close(s->notify[0]);
+    s->app = s->notify[0] = -1;
     uni_atls_unref(s);
 }
 #endif
