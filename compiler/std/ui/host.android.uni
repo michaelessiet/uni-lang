@@ -356,6 +356,18 @@ fn takes_escape(rt: Runtime): bool {
 /// character it types. Ctrl stands for the chords' `cmd`, as Android's shortcuts have it, except
 /// in a terminal, where it is itself.
 fn take_key(h: shared mut Host, code: i64, meta: i64, c: i64) {
+    // The keys that say what they do, and a keyboard's buttons that stand for them.
+    const does: str = match code {
+        277 => "cmd-x",
+        278 => "cmd-c",
+        279 => "cmd-v",
+        -1 => "cmd-a",
+        _ => "",
+    }
+    if does.len > 0 {
+        h.rt.key(does)
+        return
+    }
     const name: str = match code {
         4 => "",
         19 => "up",

@@ -41,6 +41,10 @@ public final class UniInput extends View {
     /* What Enter does: the next line, or what the field does on Enter, named on the key. */
     static final int LINE = 0, DONE = 1, SEND = 2;
 
+    /* Android 7's keys for editing (`KeyEvent.KEYCODE_CUT` and on), and one that is no key of
+     * Android's, to select everything. */
+    static final int CUT = 277, COPY = 278, PASTE = 279, ALL = -1;
+
     static final Charset UTF8 = Charset.forName("UTF-8");
     static final Handler main = new Handler(Looper.getMainLooper());
     static UniInput it;
@@ -220,6 +224,17 @@ public final class UniInput extends View {
         keyboards.updateSelection(this, from, to, BaseInputConnection.getComposingSpanStart(text), BaseInputConnection.getComposingSpanEnd(text));
     }
 
+    /** What a keyboard's own buttons for editing ask, as the keys that do it. */
+    static boolean menu(int id) {
+        switch (id) {
+            case android.R.id.cut: key(CUT); return true;
+            case android.R.id.copy: key(COPY); return true;
+            case android.R.id.paste: key(PASTE); return true;
+            case android.R.id.selectAll: key(ALL); return true;
+            default: return false;
+        }
+    }
+
     @Override
     public boolean onCheckIsTextEditor() {
         return kind != NONE;
@@ -316,6 +331,11 @@ public final class UniInput extends View {
         }
 
         @Override
+        public boolean performContextMenuAction(int id) {
+            return menu(id);
+        }
+
+        @Override
         public boolean performEditorAction(int action) {
             key(KeyEvent.KEYCODE_ENTER);
             return true;
@@ -391,6 +411,11 @@ public final class UniInput extends View {
             for (int i = 0; i < before; i++) key(KeyEvent.KEYCODE_DEL);
             for (int i = 0; i < behind; i++) key(KeyEvent.KEYCODE_FORWARD_DEL);
             return true;
+        }
+
+        @Override
+        public boolean performContextMenuAction(int id) {
+            return menu(id);
         }
 
         @Override

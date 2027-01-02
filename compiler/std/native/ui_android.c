@@ -523,7 +523,7 @@ int uni_android_ui_input(ANativeActivity *activity, const AInputEvent *event) {
     int c = ui_character(activity, event);
     int ours = c > 0 || code == AKEYCODE_DEL || code == AKEYCODE_FORWARD_DEL || code == AKEYCODE_ENTER || code == AKEYCODE_NUMPAD_ENTER || code == AKEYCODE_TAB ||
                code == AKEYCODE_ESCAPE || (code >= AKEYCODE_DPAD_UP && code <= AKEYCODE_DPAD_CENTER) || code == AKEYCODE_MOVE_HOME || code == AKEYCODE_MOVE_END ||
-               code == AKEYCODE_PAGE_UP || code == AKEYCODE_PAGE_DOWN;
+               code == AKEYCODE_PAGE_UP || code == AKEYCODE_PAGE_DOWN || code == AKEYCODE_CUT || code == AKEYCODE_COPY || code == AKEYCODE_PASTE;
     if (!ours) return 0;
     if (action == AKEY_EVENT_ACTION_DOWN) ui_push((ui_event){.kind = EV_KEY, .id = code, .a = AKeyEvent_getMetaState(event), .b = c});
     return 1;
