@@ -1,0 +1,58 @@
+// uni: test
+// `.focus_disabled()`: a page behind a drawer gives up the focus, and takes it again only when asked.
+@experimental import ui
+@experimental import ui.testing
+
+struct Words implements ui.Component {
+    pub on_left: ui.Event<void>
+    @state text: String = ""
+
+    fn view(self): ui.View<Words> {
+        return TextArea(self.text, on_change: (mut me, t) => me.text = t.copy(), on_blur: (mut me) => me.on_left(), label: "Message")
+    }
+}
+
+struct Page implements ui.Component {
+    @state listing: bool = false
+    @state find: String = ""
+    @state left: i64 = 0
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 300, height: 400) {
+            Column(gap: 8) {
+                Button("Chats", on_click: (mut me) => me.listing = true)
+                TextField(self.find, on_change: (mut me, t) => me.find = t.copy(), label: "Subject")
+                Words(on_left: (mut me) => me.left += 1)
+                Text("left {self.left}")
+            }.focus_disabled(self.listing)
+            if self.listing {
+                TextField(self.find, on_change: (mut me, t) => me.find = t.copy(), label: "Search")
+                Button("Close", on_click: (mut me) => me.listing = false)
+            }
+        }
+    }
+}
+
+fn say(t: ui.Tester<Page>, what: str) {
+    print("{what}: {if t.focused().len > 0 { t.focused_label() } else { "nothing".copy() }}")
+}
+
+test "what has the focus gives it up, and nothing there takes it" {
+    var t = ui.testing.start(Page {})
+    t.click(role: TextArea, label: "Message")
+    t.enter_text("half a thought")
+    say(t, "writing")
+    t.click(label: "Chats")
+    say(t, "behind the drawer")
+    assert t.exists(text: "left 1")
+    t.click(role: TextArea, label: "Message")
+    say(t, "clicked there")
+    for _ in 0..4 {
+        t.press("tab")
+        say(t, "tab")
+    }
+    t.click(label: "Close")
+    say(t, "closed")
+    t.click(role: TextArea, label: "Message")
+    say(t, "asked again")
+}
