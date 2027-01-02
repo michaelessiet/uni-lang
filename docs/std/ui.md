@@ -826,7 +826,11 @@ in a window says so in the app's log.
 - **How large the person reads**, and that they asked Android for no animations, are in
   `on_system`'s `text_scale` and `reduce_motion`.
 
-Not there yet: TalkBack, a loupe, notifications and opening files.
+TalkBack reads and works the window as VoiceOver does on an iPhone
+([accessibility](#accessibility)), and other tools that read the screen find its elements too. Nothing
+is made for them while none listens.
+
+Not there yet: a loupe, notifications and opening files.
 
 ## On macOS
 
@@ -1927,6 +1931,23 @@ window "Settings"
     tab "Overlay" focusable [focus, press]
 ```
 
+On an iPhone VoiceOver goes through a flat row of elements, in the order they are read. The row
+is made from the same tree: what only holds others (a list, a group, a tab list) is left out, and
+while a dialog or a menu is open, so is everything behind it. A sheet an app draws itself says that
+it is one with `.accessibility(role: Dialog, label: "Share")`. What is scrolled out of sight stays in
+the row, and comes into sight when VoiceOver comes to it. Two taps press an element or put the focus
+in a field, a slider goes up and down, three fingers scroll by a page, and two fingers drawn as a Z
+dismiss the dialog or do what Escape does. UI tests written with Xcode find the elements the same
+way. `Tester.spoken()` gives the row as text, and `Tester.voice_over(label, do:)` comes to an element
+and asks something of it:
+
+```
+Settings, heading
+Sound, switch, unchecked
+Loudness, slider = 5
+Row 9, row, out of sight
+```
+
 None of it is made until an assistive app asks. Android and Linux will hand the tree to
 AccessibilityNodeInfo and AT-SPI.
 
@@ -1968,6 +1989,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `notifications()`, `click_notification(id)`, `open_urls(urls)` | The notifications posted, and a click on one; files and URLs the system opens with the program |
 | `run_effects()`, `step_effects()`, `running()` | Runs the tasks of effects and streams to the end, or one turn each; how many are running |
 | `accessibility()`, `expect_accessibility(text)`, `perform(action, ...)` | The accessibility tree as text, and a screen reader's actions |
+| `spoken()`, `voice_over(label, do:)` | What VoiceOver stops at on an iPhone, one a line; coming to an element, which scrolls it into sight, and `"press"`, `"increment"`, `"decrement"`, `"page down"`, `"page up"` or `"escape"` there |
 | `value_of(...)`, `is_checked(...)`, `focused_label()`, `path_of(...)` | A slider's value, whether a control is checked, the focused element's label, an element's identity |
 | `text_stats()` | Paragraphs laid out and found in the cache, runs shaped and found, glyphs rendered and found |
 | `exists`, `count`, `frame_of`, `text_of`, `hovered`, `focused()` | What is on screen |
