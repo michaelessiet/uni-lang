@@ -42,6 +42,21 @@ struct Host {
     drawn: i64 = 0
     /// The keyboard is up for a text field.
     typing: bool = false
+    /// What the keyboard was last told of the focused field: its text, and the selection and the
+    /// composition in it. What changed since, other than by the keyboard, it is told of after a
+    /// turn of the loop (`tell_keyboard`).
+    told: InputDocument = InputDocument { text: "", sel_start: 0, sel_end: 0 }
+    /// How the keyboard is made for the focused field: `KeyboardKind`, as it was asked for last.
+    kind: KeyboardKind = KeyboardKind {}
+    /// UIKit's `inputDelegate`, not kept alive (`objc_storeWeak`), and the tokenizer.
+    input_delegate: *void = null
+    tokenizer: apple.NSObject? = None
+    /// The system's edit menu (`Grip`), the one it was last asked to show and whether that shows;
+    /// and its loupe, while a finger holds the caret or an end of the selection.
+    edit_menu: apple.UIEditMenuInteraction? = None
+    menu_asked: i64 = 0
+    menu_up: bool = false
+    loupe: *void = null
     /// `UNI_UI_FPS=1`: the frames presented in the second so far, when it began, when the
     /// last was presented, and the gaps between them, printed once a second.
     fps_on: bool = false
@@ -116,9 +131,9 @@ fn changed(h: shared mut Host) {
     rebuild(h)
 }
 
-// ---- The view: touches, its size and safe area, and the keyboard's text (`UIKeyInput`).
+// ---- The view: touches, its size and safe area, and the keyboard's text (`UITextInput`).
 
-objc class UniTouchView: apple.UIView, UIKeyInput {
+objc class UniTouchView: apple.UIView, UIKeyInput, UITextInput, UIEditMenuInteractionDelegate {
     host: shared mut Host
 
     /// Each touch by the object UIKit keeps for it while the finger is down, as its id.
@@ -137,6 +152,7 @@ objc class UniTouchView: apple.UIView, UIKeyInput {
     fn touchesCancelled_withEvent(self, touches: apple.NSObject, event: *void) {
         touch_cancel(mut self.host.rt)
         changed(self.host)
+        sync_grip(self.host)
     }
 
     /// Feeds the touches of a set to the runtime: 0 down, 1 moved, 2 up.
@@ -156,6 +172,7 @@ objc class UniTouchView: apple.UIView, UIKeyInput {
             }
         }
         changed(self.host)
+        sync_grip(self.host)
     }
 
     /// The view was laid out: its size, its scale and the layer's drawable follow, drawn at the
@@ -178,6 +195,73 @@ objc class UniTouchView: apple.UIView, UIKeyInput {
         return true
     }
 
+    // ---- The edit menu: what the view can do with the text a finger is in, which the menu and a
+    // hardware keyboard's commands ask (`UIResponderStandardEditActions`).
+
+    fn canPerformAction_withSender(self, action: *void, sender: *void): bool {
+        for what in edit_actions(self.host.rt) {
+            const name = match what {
+                Cut => "cut:"
+                Copy => "copy:"
+                Paste => "paste:"
+                Select => "select:"
+                SelectAll => "selectAll:"
+            }
+            if action == apple.selector(name) {
+                unsafe {
+                    return what != Paste || apple.UIPasteboard.generalPasteboard().hasStrings()
+                }
+            }
+        }
+        return false
+    }
+
+    @selector("cut:")
+    fn edit_cut(self, sender: *void) {
+        chosen(self.host, Cut)
+    }
+
+    @selector("copy:")
+    fn edit_copy(self, sender: *void) {
+        chosen(self.host, Copy)
+    }
+
+    @selector("paste:")
+    fn edit_paste(self, sender: *void) {
+        chosen(self.host, Paste)
+    }
+
+    @selector("select:")
+    fn edit_select(self, sender: *void) {
+        chosen(self.host, Select)
+    }
+
+    @selector("selectAll:")
+    fn edit_select_all(self, sender: *void) {
+        chosen(self.host, SelectAll)
+    }
+
+    /// The menu keeps clear of what is selected, above it or below.
+    fn editMenuInteraction_targetRectForConfiguration(self, interaction: apple.NSObject, configuration: apple.NSObject): apple.CGRect {
+        const r = edit_rect(mut self.host.rt)
+        return apple.rect(r.x, r.y, r.width, r.height)
+    }
+
+    /// Gone, by a choice or a touch beside it: not when another of ours took its place.
+    fn editMenuInteraction_willDismissMenuForConfiguration_animator(self, interaction: apple.NSObject, configuration: apple.NSObject, animator: *void) {
+        unsafe {
+            const id = apple.UIEditMenuConfiguration.from_raw(configuration.raw()).identifier()
+            if __objc<i64>(c"send:longLongValue", id.raw()) != self.host.menu_asked {
+                return
+            }
+        }
+        self.host.menu_up = false
+        if self.host.rt.grip.menu {
+            self.host.rt.grip.menu = false
+            self.host.rt.grip.gone_at = self.host.rt.now
+        }
+    }
+
     // ---- UIKeyInput: the software keyboard's text, and a hardware keyboard's.
 
     fn hasText(self): bool {
@@ -186,19 +270,505 @@ objc class UniTouchView: apple.UIView, UIKeyInput {
 
     fn insertText(self, text: apple.NSString) {
         const s = apple.text(text)
-        if s == "\n" {
-            self.host.rt.key("enter")
-        } else if s == "\t" {
-            self.host.rt.key("tab")
-        } else {
-            self.host.rt.type_text(s)
+        const h = self.host
+        // What is typed takes the place of what is composed.
+        if composes(h) {
+            h.rt.compose("")
         }
-        changed(self.host)
+        const doc = document(h)
+        if s == "\n" {
+            h.rt.key("enter")
+        } else if s == "\t" {
+            h.rt.key("tab")
+        } else {
+            h.rt.type_text(s)
+        }
+        typed_over(h, doc, doc.sel_start, doc.sel_end, s)
     }
 
     fn deleteBackward(self) {
-        self.host.rt.key("backspace")
-        changed(self.host)
+        const h = self.host
+        if composes(h) {
+            h.rt.compose("")
+        } else {
+            h.rt.key("backspace")
+        }
+        typed(h)
+    }
+
+    // ---- UITextInput: the focused field's text as the keyboard sees it, with what it composes in
+    // it, for autocorrection, predictions, dictation and input methods. Places in it are counted in
+    // UTF-16 units, as `NSString` counts (`UniTextPosition`).
+
+    fn textInRange(self, range: apple.NSObject): apple.NSString {
+        const doc = document(self.host)
+        const a = doc_byte(doc, range_start(range) as u64)
+        const b = doc_byte(doc, range_end(range) as u64)
+        // A password's is not given.
+        return apple.ns_string(if doc.secure || b <= a { "" } else { doc.text[a..b] })
+    }
+
+    /// An autocorrection: the word, and what takes its place.
+    fn replaceRange_withText(self, range: apple.NSObject, text: apple.NSString) {
+        const s = apple.text(text)
+        const h = self.host
+        if composes(h) {
+            h.rt.commit_composition()
+        }
+        const doc = document(h)
+        const a = doc_byte(doc, range_start(range) as u64)
+        const b = doc_byte(doc, range_end(range) as u64)
+        h.rt.input_select(a, b)
+        if s.len > 0 {
+            h.rt.type_text(s)
+        } else if b > a {
+            h.rt.key("backspace")
+        }
+        typed_over(h, doc, a, b, s)
+    }
+
+    fn selectedTextRange(self): apple.UITextRange? {
+        const doc = document(self.host)
+        return Some(text_range(units_at(doc, doc.sel_start), units_at(doc, doc.sel_end)))
+    }
+
+    /// The caret moved by the keyboard, as when its space bar is held.
+    fn setSelectedTextRange(self, range: apple.NSObject?) {
+        const r = range ?? return
+        const h = self.host
+        const doc = document(h)
+        h.rt.input_select(doc_byte(doc, range_start(r) as u64), doc_byte(doc, range_end(r) as u64))
+        typed(h)
+    }
+
+    fn markedTextRange(self): apple.UITextRange? {
+        const doc = document(self.host)
+        if doc.marked_start < 0 {
+            return None
+        }
+        return Some(text_range(units_at(doc, doc.marked_start), units_at(doc, doc.marked_end)))
+    }
+
+    fn markedTextStyle(self): apple.NSDictionary? {
+        return None
+    }
+
+    fn setMarkedTextStyle(self, style: apple.NSDictionary?) {}
+
+    /// What an input method composes, with the clause it converts in it.
+    fn setMarkedText_selectedRange(self, marked: apple.NSString?, selected: apple.NSRange) {
+        var s: String = ""
+        if const m = marked {
+            s = apple.text(m)
+        }
+        const h = self.host
+        var clause: text.Selection? = None
+        if selected.location != apple.NS_NOT_FOUND {
+            clause = text.Selection { anchor: byte_at_utf16(s, selected.location), focus: byte_at_utf16(s, selected.location + selected.length) }
+        }
+        h.rt.compose(s, selected: clause)
+        typed(h)
+    }
+
+    fn unmarkText(self) {
+        const h = self.host
+        if composes(h) {
+            h.rt.commit_composition()
+            typed(h)
+        }
+    }
+
+    fn beginningOfDocument(self): apple.UITextPosition {
+        return text_position(document(self.host).base_units)
+    }
+
+    fn endOfDocument(self): apple.UITextPosition {
+        return text_position(last_unit(document(self.host)))
+    }
+
+    fn textRangeFromPosition_toPosition(self, from: apple.NSObject, to: apple.NSObject): apple.UITextRange? {
+        const a = units_of(from)
+        const b = units_of(to)
+        return Some(text_range(if a < b { a } else { b }, if a < b { b } else { a }))
+    }
+
+    fn positionFromPosition_offset(self, from: apple.NSObject, offset: i64): apple.UITextPosition? {
+        const doc = document(self.host)
+        const at = units_of(from) + offset
+        if at < doc.base_units || at > last_unit(doc) {
+            return None
+        }
+        return Some(text_position(at))
+    }
+
+    /// `direction` is a `UITextLayoutDirection`: right 2, left 3, up 4, down 5.
+    fn positionFromPosition_inDirection_offset(self, from: apple.NSObject, direction: i64, offset: i64): apple.UITextPosition? {
+        const h = self.host
+        const doc = document(h)
+        const at = units_of(from)
+        if direction == 2 || direction == 3 {
+            const to = if direction == 2 { at + offset } else { at - offset }
+            return if to < doc.base_units || to > last_unit(doc) { None } else { Some(text_position(to)) }
+        }
+        const b = doc_byte(doc, at as u64)
+        const r = (h.rt.input_rect(b, b) ?? return None).0
+        const y = r.y + r.height / 2 + r.height * (if direction == 5 { offset } else { -offset }) as f64
+        return Some(text_position(nearest_unit(h, r.x, y)))
+    }
+
+    /// `NSComparisonResult`.
+    fn comparePosition_toPosition(self, a: apple.NSObject, b: apple.NSObject): i64 {
+        const d = units_of(a) - units_of(b)
+        return if d < 0 { -1 } else if d > 0 { 1 } else { 0 }
+    }
+
+    fn offsetFromPosition_toPosition(self, from: apple.NSObject, to: apple.NSObject): i64 {
+        return units_of(to) - units_of(from)
+    }
+
+    fn inputDelegate(self): apple.NSObject? {
+        return input_delegate(self.host)
+    }
+
+    fn setInputDelegate(self, delegate: *void) {
+        const h = self.host
+        unsafe {
+            __objc<*void>(c"rt:objc_storeWeak", &h.input_delegate, delegate)
+        }
+    }
+
+    fn tokenizer(self): apple.NSObject {
+        if const t = self.host.tokenizer {
+            return t.copy()
+        }
+        unsafe {
+            const t = apple.UITextInputStringTokenizer.alloc().initWithTextInput(self.object().as_UIResponder()).as_NSObject()
+            self.host.tokenizer = Some(t.copy())
+            return t
+        }
+    }
+
+    fn positionWithinRange_farthestInDirection(self, range: apple.NSObject, direction: i64): apple.UITextPosition? {
+        return Some(text_position(if direction == 2 || direction == 5 { range_end(range) } else { range_start(range) }))
+    }
+
+    fn characterRangeByExtendingPosition_inDirection(self, from: apple.NSObject, direction: i64): apple.UITextRange? {
+        const doc = document(self.host)
+        const at = units_of(from)
+        return Some(if direction == 2 || direction == 5 { text_range(at, last_unit(doc)) } else { text_range(doc.base_units, at) })
+    }
+
+    /// `NSWritingDirectionNatural`: text goes the way its letters do.
+    fn baseWritingDirectionForPosition_inDirection(self, at: apple.NSObject, direction: i64): i64 {
+        return -1
+    }
+
+    fn setBaseWritingDirection_forRange(self, direction: i64, range: apple.NSObject) {}
+
+    /// Where a correction shows, and an input method's candidates: the view is the window's size,
+    /// so that its points are the window's.
+    fn firstRectForRange(self, range: apple.NSObject): apple.CGRect {
+        const h = self.host
+        const doc = document(h)
+        const r = (h.rt.input_rect(doc_byte(doc, range_start(range) as u64), doc_byte(doc, range_end(range) as u64)) ?? (caret_rect(mut h.rt), 0)).0
+        return apple.rect(r.x, r.y, r.width, r.height)
+    }
+
+    fn caretRectForPosition(self, at: apple.NSObject): apple.CGRect {
+        const h = self.host
+        const b = doc_byte(document(h), units_of(at) as u64)
+        const r = (h.rt.input_rect(b, b) ?? (caret_rect(mut h.rt), 0)).0
+        return apple.rect(r.x, r.y, 2, r.height)
+    }
+
+    /// The selection is drawn with the field, not by UIKit.
+    fn selectionRectsForRange(self, range: apple.NSObject): apple.NSArray {
+        unsafe {
+            return apple.NSArray.array()
+        }
+    }
+
+    fn closestPositionToPoint(self, point: apple.CGPoint): apple.UITextPosition? {
+        return Some(text_position(nearest_unit(self.host, point.x, point.y)))
+    }
+
+    fn closestPositionToPoint_withinRange(self, point: apple.CGPoint, range: apple.NSObject): apple.UITextPosition? {
+        const at = nearest_unit(self.host, point.x, point.y)
+        return Some(text_position(clamp_offset(at, range_start(range), range_end(range))))
+    }
+
+    fn characterRangeAtPoint(self, point: apple.CGPoint): apple.UITextRange? {
+        const h = self.host
+        const at = h.rt.input_offset_at(point.x, point.y) ?? return None
+        const doc = document(h)
+        const a = units_at(doc, at)
+        return if a >= last_unit(doc) { None } else { Some(text_range(a, a + 1)) }
+    }
+
+    // ---- UITextInputTraits: the keyboard the focused field asks for (`KeyboardKind`).
+
+    fn isSecureTextEntry(self): bool {
+        return self.host.kind.secure
+    }
+
+    fn keyboardType(self): i64 {
+        return self.host.kind.keys
+    }
+
+    fn autocorrectionType(self): i64 {
+        return if self.host.kind.words { 0 } else { 1 }
+    }
+
+    fn autocapitalizationType(self): i64 {
+        return if self.host.kind.words { 2 } else { 0 }
+    }
+
+    fn spellCheckingType(self): i64 {
+        return if self.host.kind.words { 0 } else { 1 }
+    }
+
+    fn smartQuotesType(self): i64 {
+        return if self.host.kind.words { 0 } else { 1 }
+    }
+
+    fn smartDashesType(self): i64 {
+        return if self.host.kind.words { 0 } else { 1 }
+    }
+}
+
+/// A place in the focused field's text, in UTF-16 units from its start.
+objc class UniTextPosition: apple.UITextPosition {
+    at: i64
+
+    @selector("uniAt")
+    fn units(self): i64 {
+        return self.at
+    }
+}
+
+/// From one place to another, the first not after the second.
+objc class UniTextRange: apple.UITextRange {
+    from: i64
+    to: i64
+
+    fn start(self): apple.UITextPosition {
+        return text_position(self.from)
+    }
+
+    fn end(self): apple.UITextPosition {
+        return text_position(self.to)
+    }
+
+    fn isEmpty(self): bool {
+        return self.from == self.to
+    }
+
+    @selector("uniFrom")
+    fn first(self): i64 {
+        return self.from
+    }
+
+    @selector("uniTo")
+    fn last(self): i64 {
+        return self.to
+    }
+}
+
+fn text_position(at: i64): apple.UITextPosition {
+    unsafe {
+        return UniTextPosition.new(at: at).as_UITextPosition()
+    }
+}
+
+fn text_range(from: i64, to: i64): apple.UITextRange {
+    unsafe {
+        return UniTextRange.new(from: from, to: to).as_UITextRange()
+    }
+}
+
+/// UIKit gives back only the places and ranges it was given.
+fn units_of(position: apple.NSObject): i64 {
+    unsafe {
+        return __objc<i64>(c"send:uniAt", position.raw())
+    }
+}
+
+fn range_start(range: apple.NSObject): i64 {
+    unsafe {
+        return __objc<i64>(c"send:uniFrom", range.raw())
+    }
+}
+
+fn range_end(range: apple.NSObject): i64 {
+    unsafe {
+        return __objc<i64>(c"send:uniTo", range.raw())
+    }
+}
+
+/// The focused field's text, empty where there is none.
+fn document(h: shared mut Host): InputDocument {
+    return h.rt.input_document() ?? InputDocument { text: "", sel_start: 0, sel_end: 0 }
+}
+
+fn composes(h: shared mut Host): bool {
+    return document(h).marked_start >= 0
+}
+
+/// The UTF-16 units of the whole document before a byte of `doc.text`, and at its end.
+fn units_at(doc: InputDocument, at: i64): i64 {
+    return doc.base_units + utf16_at(doc.text, at) as i64
+}
+
+fn last_unit(doc: InputDocument): i64 {
+    return units_at(doc, doc.text.len)
+}
+
+/// The place in the focused field's text nearest a point of the window.
+fn nearest_unit(h: shared mut Host, x: f64, y: f64): i64 {
+    const doc = document(h)
+    return units_at(doc, h.rt.input_nearest(x, y))
+}
+
+fn input_delegate(h: shared mut Host): apple.NSObject? {
+    unsafe {
+        const d = __objc<*void>(c"rt:objc_loadWeakRetained", &h.input_delegate)
+        return if d == null { None } else { Some(apple.NSObject.from_owned(d)) }
+    }
+}
+
+/// Something was chosen in the edit menu, or pressed on a hardware keyboard.
+fn chosen(h: shared mut Host, what: EditAction) {
+    if composes(h) {
+        h.rt.commit_composition()
+    }
+    edit(mut h.rt, what)
+    changed(h)
+    sync_grip(h)
+}
+
+/// Shows the edit menu and the loupe, or takes them away, as the finger and the text have it.
+fn sync_grip(h: shared mut Host) {
+    sync_loupe(h)
+    const menu = (h.edit_menu ?? return).copy()
+    unsafe {
+        if !h.rt.grip.menu {
+            if h.menu_up {
+                h.menu_up = false
+                menu.dismissMenu()
+            }
+            return
+        }
+        if h.menu_asked == h.rt.grip.asked {
+            return
+        }
+        h.menu_asked = h.rt.grip.asked
+        h.menu_up = true
+        const r = edit_rect(mut h.rt)
+        const id = apple.NSNumber.numberWithLongLong(h.menu_asked).as_NSObject()
+        menu.presentEditMenuWithConfiguration(apple.UIEditMenuConfiguration.configurationWithIdentifier_sourcePoint(Some(id), apple.CGPoint { x: r.x + r.width / 2, y: r.y }))
+    }
+}
+
+/// The system's loupe over the finger that holds the caret or an end of the selection; iOS 17 has
+/// one for views that draw their own text, and before it there is none.
+fn sync_loupe(h: shared mut Host) {
+    const v = h.view ?? return
+    unsafe {
+        if const over = loupe_at(mut h.rt) {
+            const (x, y, caret) = over
+            const point = apple.CGPoint { x: x, y: y }
+            if h.loupe == null {
+                const cls = __objc<*void>(c"rt:objc_getClass", c"UITextLoupeSession")
+                if cls == null {
+                    return
+                }
+                h.loupe = __objc<*void>(c"rt:objc_retain", __objc<*void>(c"send:beginLoupeSessionAtPoint:fromSelectionWidgetView:inView:", cls, point, null, v.raw()))
+                return
+            }
+            __objc<void>(c"send:moveToPoint:withCaretRect:trackingCaret:", h.loupe, point, apple.rect(caret.x, caret.y, caret.width, caret.height), h.rt.grip.mode == Caret)
+        } else if h.loupe != null {
+            __objc<void>(c"send:invalidate", h.loupe)
+            __objc<void>(c"rt:objc_release", h.loupe)
+            h.loupe = null
+        }
+    }
+}
+
+/// The keyboard changed the focused field, and so knows what it holds: it isn't told of it. What is
+/// typed takes the edit menu away.
+fn typed(h: shared mut Host) {
+    h.rt.grip.menu = false
+    changed(h)
+    h.told = document(h)
+}
+
+/// The keyboard typed `s` in place of a part of `was`. It knows what that makes, and is told only when
+/// the program made something else of it, as when Enter sends a message and clears the field.
+fn typed_over(h: shared mut Host, was: InputDocument, start: i64, end: i64, s: str) {
+    h.rt.grip.menu = false
+    changed(h)
+    const doc = document(h)
+    if doc.text == "{was.text[0..start]}{s}{was.text[end..was.text.len]}" {
+        h.told = doc
+    }
+}
+
+/// Tells the keyboard what changed in the focused field that it didn't do itself (a tap moved the
+/// caret, the program cleared the field it sent, the focus went to another field): it corrects what
+/// is there, not what was.
+fn tell_keyboard(h: shared mut Host) {
+    if !h.typing {
+        return
+    }
+    const v = (h.view ?? return).copy()
+    const kind = keyboard_kind(h.rt)
+    const doc = document(h)
+    const other = doc.text != h.told.text || doc.base_units != h.told.base_units
+    const moved = doc.sel_start != h.told.sel_start || doc.sel_end != h.told.sel_end
+    if kind != h.kind {
+        h.kind = kind
+        h.told = doc
+        unsafe {
+            __objc<void>(c"send:reloadInputViews", v.raw())
+        }
+        return
+    }
+    if !other && !moved {
+        return
+    }
+    h.told = doc
+    const d = input_delegate(h) ?? return
+    unsafe {
+        if other {
+            __objc<void>(c"send:textWillChange:", d.raw(), v.raw())
+            __objc<void>(c"send:textDidChange:", d.raw(), v.raw())
+        }
+        __objc<void>(c"send:selectionWillChange:", d.raw(), v.raw())
+        __objc<void>(c"send:selectionDidChange:", d.raw(), v.raw())
+    }
+}
+
+/// The keyboard a field asks for: `UIKeyboardType`, whether what is typed is words (corrected,
+/// predicted, its sentences begun with capitals), and whether it is a password.
+struct KeyboardKind {
+    keys: i64 = 0
+    words: bool = true
+    secure: bool = false
+}
+
+fn keyboard_kind(rt: Runtime): KeyboardKind {
+    const f = find(rt.tree, rt.focus) ?? return KeyboardKind {}
+    // Code and commands are as they are typed; `UIKeyboardTypeASCIICapable`.
+    if f.kind == Editor || f.kind == Terminal {
+        return KeyboardKind { keys: 1, words: false }
+    }
+    return match f.style.field {
+        Plain => KeyboardKind {}
+        Search => KeyboardKind { keys: 9 }
+        // `UIKeyboardTypeEmailAddress`, `UIKeyboardTypeNumbersAndPunctuation`.
+        Email => KeyboardKind { keys: 7, words: false }
+        Number => KeyboardKind { keys: 2, words: false }
+        Password => KeyboardKind { words: false, secure: true }
     }
 }
 
@@ -310,6 +880,9 @@ fn open_window(h: shared mut Host, scene: *void) {
         __objc<void>(c"send:setRootViewController:", window, controller)
         h.view = v.copy()
         h.layer = layer.copy()
+        const menu = apple.UIEditMenuInteraction.alloc().initWithDelegate(view.as_NSObject())
+        v.addInteraction(menu.as_NSObject())
+        h.edit_menu = menu.copy()
         h.window = window
         if const s = h.device.surface(layer).ok() {
             h.surface = s
@@ -406,7 +979,8 @@ fn sync_safe_area(h: shared mut Host) {
     rebuild(h)
 }
 
-/// Dark mode, contrast and the accent colour, from the view's traits; whether they changed.
+/// Dark mode, contrast, the accent colour and how large the person reads, from the view's traits;
+/// whether they changed.
 fn read_system(h: shared mut Host): bool {
     const v = h.view ?? return false
     unsafe {
@@ -423,18 +997,34 @@ fn read_system(h: shared mut Host): bool {
         if apple.UIColor.tintColor().getRed_green_blue_alpha(&r, &g, &b, &a) {
             accent = Rgba { r: r, g: g, b: b, a: 1 }
         }
+        const larger = reading_scale(traits)
         const rt = h.rt
-        if dark == rt.dark && motion == rt.reduce_motion && transparency == rt.reduce_transparency && contrast == rt.increase_contrast && same_color(accent, rt.accent) {
+        if larger == rt.text_scale && dark == rt.dark && motion == rt.reduce_motion && transparency == rt.reduce_transparency && contrast == rt.increase_contrast && same_color(accent, rt.accent) {
             return false
         }
         h.rt.dark = dark
         h.rt.reduce_motion = motion
         h.rt.reduce_transparency = transparency
         h.rt.increase_contrast = contrast
+        h.rt.text_scale = larger
         h.rt.accent = accent
     }
     rebuild(h)
     return true
+}
+
+/// How large the person reads (Text Size, and the larger sizes of Accessibility), 1 being the
+/// size a phone comes with: what UIKit sets the text of a page in, which is 17 points then.
+fn reading_scale(traits: apple.UITraitCollection): f64 {
+    const body = apple.uikit_string(c"UIFontTextStyleBody") ?? return 1
+    unsafe {
+        const font = __objc<*void>(c"send:preferredFontForTextStyle:compatibleWithTraitCollection:", __objc<*void>(c"class:UIFont@UIKit"), body.raw(), traits.raw())
+        if font == null {
+            return 1
+        }
+        const size = __objc<f64>(c"send:pointSize", font)
+        return if size > 0 { size / 17 } else { 1 }
+    }
 }
 
 fn same_color(a: Rgba?, b: Rgba?): bool {
@@ -535,7 +1125,11 @@ fn sync_keyboard(h: shared mut Host) {
         return
     }
     h.typing = want
-    const v = h.view ?? return
+    const v = (h.view ?? return).copy()
+    if want {
+        h.kind = keyboard_kind(h.rt)
+        h.told = document(h)
+    }
     unsafe {
         if want {
             _ = v.as_UIResponder().becomeFirstResponder()
@@ -590,6 +1184,9 @@ fn turn(h: shared mut Host, to: f64, frame: bool) {
             tick_tooltip(mut h.rt)
             tick_touch(mut h.rt)
             tick_sequence(mut h.rt)
+            if tick_caret(mut h.rt) {
+                h.frame_due = true
+            }
             if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
                 rebuild(h)
                 built = true
@@ -600,6 +1197,8 @@ fn turn(h: shared mut Host, to: f64, frame: bool) {
         draw_window(h)
     }
     sync_keyboard(h)
+    tell_keyboard(h)
+    sync_grip(h)
     const moving = animating(h.rt) && h.visible
     run_link(h, moving || h.frame_due)
     var wait = next as f64
@@ -613,6 +1212,9 @@ fn turn(h: shared mut Host, to: f64, frame: bool) {
         wait = soonest(wait, w)
     }
     if const w = bars_wait(h.rt) {
+        wait = soonest(wait, w)
+    }
+    if const w = caret_wait(h.rt) {
         wait = soonest(wait, w)
     }
     h.stepping = false
@@ -725,6 +1327,7 @@ fn run_window(own rt: Runtime): Result<void> {
     const device = gpu.open()?
     device.prepare_window()
     rt.clipboard = Box.new(Pasteboard {})
+    rt.caret_blinks = true
     const h = shared mut Host { rt: rt, device: shared device }
     h.fps_on = (os.env("UNI_UI_FPS") ?? "") == "1"
     unsafe {

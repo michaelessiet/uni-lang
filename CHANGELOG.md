@@ -11,8 +11,24 @@ A pull request that a program could notice adds a line under "Unreleased".
 
 ### Added
 
+- `ui` knows how large the person reads on an iPhone (`System.text_scale`), and `Window(text_scale:)`
+  sets every text of a window that much larger.
 - A `ui` `Text` of code takes the theme's colours for its pieces with `.highlighted(pieces)`, as an
   editor's text does from a highlighter, for far less than a `Span` for each piece.
+- `ui.run` opens a window on Android, in an app made with `uni build --app --target android`: drawn
+  with Vulkan at the display's refresh, with touch, the screen's edges, turning the phone, Back, Android's
+  keyboards, the clipboard and the system's fonts ([On Android](docs/std/ui.md#on-android)).
+- `gpu.Device.window_surface` presents frames in a window of X11, Wayland or Android through
+  Vulkan's swapchain, with two frames in flight.
+
+### Changed
+
+- Fingers edit text in a `ui` window as on the rest of an iPhone: handles at both ends of what is
+  selected, a caret that goes with a finger held on it under the loupe, and the edit menu with
+  Cut, Copy, Paste, Select and Select All. An Android app has Android's own toolbar for it. Text with `.selectable()` is selected the same way. A
+  button pressed while typing leaves the keyboard up, and the caret blinks.
+- Text typed in a `ui` window on an iPhone is corrected and predicted by its keyboard, and can be
+  dictated or composed with an input method. A field's `kind` chooses the keyboard.
 
 ## 0.2.0
 

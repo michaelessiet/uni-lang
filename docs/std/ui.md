@@ -99,7 +99,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:, floating:, min_width:, min_height:, max_width:, max_height:, resizable: true, on_full_screen:)` | The program's window; its children are laid out top to bottom, and the person can make it no smaller than `min_width` by `min_height` (120 by 80 when not given) and no larger than `max_width` by `max_height`; see [below](#windows) for its size, the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:, floating:, min_width:, min_height:, max_width:, max_height:, resizable: true, on_full_screen:, text_scale: 1)` | The program's window; its children are laid out top to bottom, and the person can make it no smaller than `min_width` by `min_height` (120 by 80 when not given) and no larger than `max_width` by `max_height`; see [below](#windows) for its size, the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
 | `App(stays_open:, menus:) { Window(...) ... }` | A program of several windows, each open while it is in the view |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side. In a `Row(wrap: true)`, those that have no room left go on in a line under it, `gap` below (`compiler/tests/programs/ui_row_wrap.uni`) |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
@@ -442,7 +442,9 @@ or `Rgb(r, g, b, a)` and `Hex("#366ffb")`. `ui.light()` and `ui.dark()` are the 
   run on it, so a test sees the same frames each run.
 - **`ui.run(App {})`** in a program built for macOS opens a window ([below](#on-macos)) and
   returns when it is closed: the window code is the module's file for macOS,
-  `ui/host.macos.uni`, which a build for another system leaves out. Elsewhere, or with `UNI_UI_HEADLESS`, `UNI_UI_DUMP` or `UNI_UI_RENDER` set, it
+  `ui/host.macos.uni`, which a build for another system leaves out. An app for iOS or Android
+  has a window too, the whole screen (`ui/host.ios.uni`, and `ui/host.android.uni`,
+  [below](#on-android)). Elsewhere, or with `UNI_UI_HEADLESS`, `UNI_UI_DUMP` or `UNI_UI_RENDER` set, it
   builds, lays out and paints the first frame, then returns, as the headless platform has no
   input of its own. With `UNI_UI_DUMP=layout` or `scene` it prints that frame;
   with `UNI_UI_RENDER=out.png` it draws the frame with the GPU and writes it as a PNG file (or
@@ -793,6 +795,39 @@ struct Shell implements ui.Component {
 - **Scrollback.** The wheel, and Shift with Page Up and Page Down, scroll back through the
   scrollback; input scrolls to the bottom again.
 
+## On Android
+
+An app made with `uni build --app --target android` ([Android apps](../guide/building.md#android-apps))
+draws in its window with Vulkan, through a swapchain, at the display's refresh while something
+moves, as fast as the display goes, and not at all at rest. A device whose Vulkan cannot present
+in a window says so in the app's log.
+
+- **The edges.** The window is the whole screen, behind the system's bars. What they, a camera in
+  the screen and the on-screen keyboard cover is the window's safe area, as on iOS: the content of
+  a `Window` keeps clear of it, and with `safe_area: false` reaches the edges.
+- **Touch** is as on iOS: taps, long presses, scrolling with momentum, swipes and pinches.
+- **Turning the phone** lays the window out for its new size and draws it before Android shows it;
+  the program goes on, as it does when the app is away, where nothing is drawn.
+- **Back** presses Escape where that does something (an open menu, popover or dialog, or a binding
+  of `"escape"` around the focus), and otherwise leaves the app.
+- **Keys** of a keyboard connected to the phone are the chords of `on_key`, with Ctrl as `cmd`,
+  except in a `Terminal`, where Ctrl is itself.
+- **The on-screen keyboard** comes up while a text field has the focus, with what its `kind` asks
+  for (an email address, a number, a search, a password), its suggestions, corrections, swiping and
+  composition; what it is still composing counts as typed. Back puts it away, and a tap in the field
+  brings it back. A password, a code editor and a terminal take what is typed as it comes.
+- **Dark mode** and the display's density are followed as they change.
+- **The clipboard** holds text. Pictures, files and rich text a program copies are not shared yet.
+- **Fonts.** Text is set in the system's: Roboto, then the faces Android finds for the characters it
+  lacks, emoji among them.
+
+- **Editing text** is as on iOS: handles at both ends of what is selected, and a caret that goes
+  with a finger held on it. Android's own toolbar has Cut, Copy, Paste and Select all.
+- **How large the person reads**, and that they asked Android for no animations, are in
+  `on_system`'s `text_scale` and `reduce_motion`.
+
+Not there yet: TalkBack, a loupe, notifications and opening files.
+
 ## On macOS
 
 `ui.run` opens an AppKit window of the size `Window` asks, at the screen's scale, and draws it
@@ -889,14 +924,19 @@ is blurred behind them. A theme set by a test (`set_theme`) wins over the choice
 
 A program that draws in colours of its own is told the system's settings by
 `Window(on_system:)`, which is given a `ui.System` (`dark`, `reduce_motion`,
-`reduce_transparency`, `increase_contrast`, and `accent`, the accent colour the person chose)
-when the window opens and again whenever one of them changes:
+`reduce_transparency`, `increase_contrast`, `accent`, the accent colour the person chose, and
+`text_scale`, how much larger than usual they read, which an iPhone and Android say) when the window opens and
+again whenever one of them changes:
 
 ```uni
 Window("Notes", theme: mine(self.tint), on_system: (mut me, s) => me.tint = s.accent) {
     // ...
 }
 ```
+
+`Window(text_scale: 1.3)` sets every text in the window 1.3 times its size, a control's label and
+a field's text too, and what holds it grows with it unless its height is fixed. An app passes the
+system's `text_scale` on, or as much of it as its pages have room for.
 
 `title_bar` is how the window's top looks:
 
@@ -932,7 +972,7 @@ opaque, `Elevated` `glass + 0.08`, menus and popovers all but opaque (they are r
 window's own content), and `Subtle` is made opaque enough to show on them. With Reduce Transparency
 on, the window is opaque again. Reduce Motion is read from the system too
 ([Motion](#motion)). Tests set all of these with `Tester.set_appearance`,
-`set_accent_color`, `set_reduce_transparency`, `set_increase_contrast` and
+`set_accent_color`, `set_reduce_transparency`, `set_increase_contrast`, `set_text_scale` and
 `set_reduce_motion`, read the theme in use with `Tester.theme()`, and ask whether a point
 moves the window with `Tester.drags_window(x, y)`.
 
@@ -1385,8 +1425,12 @@ its thumb as the pointer does.
 
 A finger **held still** for half a second presses long: the innermost view under it with
 `.on_long_press(handler)` runs its handler; or else the context menu of the view there opens
-(as a right click opens it); or else in text it selects the word. After a long press, the
-finger taps nothing when lifted; a long press on a view with none of these still taps.
+(as a right click opens it); or else in text it takes hold of the caret or selects the word
+([below](#text-under-a-finger)). After a long press, the finger taps nothing when lifted; a
+long press on a view with none of these still taps.
+
+A button pressed while a field is being written in leaves the keyboard there, as on a phone it
+does; a tap on something that is no control ends the writing.
 
 Gestures are handlers on any view:
 
@@ -1426,6 +1470,25 @@ Gestures are handlers on any view:
   still selects text. Following the fingers builds and lays out nothing. Under Reduce Motion
   the view still follows them, and is back at once. A swipe can't be seen until it is made,
   so what it does needs a button, a menu item or a key as well.
+
+### Text under a finger
+
+Fingers select and edit text as the phone's own apps have it, in a `TextField`, a `TextArea` and
+text with `.selectable()`:
+
+- Two quick taps select a word, three a paragraph. What is selected has a **handle** at each end,
+  which a finger takes hold of from up to 22 points away; the end goes with the finger, in
+  selectable text on into the texts after or before it, and the scroll view scrolls when it is
+  held past its edge.
+- Held still in a field, a finger takes the **caret** along. In selectable text it selects the word
+  under it, and the end goes with the finger.
+- The **edit menu** (`Cut`, `Copy`, `Paste`, `Select`, `SelectAll`: those that the text can do)
+  comes as the finger lets go, after the taps, or with a tap on the caret or on what is selected,
+  and goes with the next touch or what is typed.
+
+The handles are drawn with the window, in the theme's `accent`. The menu is the system's
+(`UIEditMenuInteraction`), and so is the loupe over the finger, from iOS 17 on. A test reads them
+with `Tester.handles()` and `Tester.edit_menu()`, and chooses with `Tester.choose_edit(Paste)`.
 
 ### The safe area and the keyboard
 
@@ -1922,7 +1985,8 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `start(App {}, width:, height:, fonts:)` | Starts a component; `fonts` are added after the default font |
 | `builds(name)`, `frames()` | How many times components of a type were built, and frames laid out |
 | `render()` | The window drawn with the GPU, as a `gpu.Image`; an error where there is no Vulkan. Neither it nor `Image.png()` blocks, so a tour in a function that is not `@blocking` keeps `t.render()?.png()?` and `main` writes the files (`fs.write_bytes`) |
-| `unsafe render_into(pixels, row_bytes, bgra: false)` | The window drawn as `render` draws it, written into memory the caller has (rows `row_bytes` apart, BGRA when `bgra`): a program that shows the frames in a window of its own, such as the Linux benchmark's, copies each one once, into the image it shows |
+| `unsafe render_into(pixels, row_bytes, bgra: false)` | The window drawn as `render` draws it, written into memory the caller has (rows `row_bytes` apart, BGRA when `bgra`): a program that shows the frames in a window of its own copies each one once, into the image it shows |
+| `unsafe window_surface(window, mailbox: false)`, `present(surface, wait: false)` | A window of X11 or Wayland that the program made itself, as a `gpu.Surface` of the GPU `render` draws with, and the window drawn and presented in it with nothing read back, not waiting for the GPU (see `device.window_surface`): how the Linux benchmark shows its frames, with `render_into` where the driver cannot present |
 | `expect_png(path, tolerance: 3, max_differing: 0)` | Stops the test unless the window drawn matches a golden PNG file; see "Golden images" |
 | `render_stats()`, `paint()` | What the last drawing took (`gpu.Stats`); the scene itself, for `ui.draw` or `vector.draw` |
 
@@ -1967,7 +2031,10 @@ fn main(): Result<void> {
 | `device.render(mut frame, target)` | Draws a frame (finishing it) and gives its `Stats`: `draws`, `primitives`, `culled`, `passes`, `blurs`, `layers`, `clips` |
 | `device.read(target)` | The target's pixels as an `Image`: RGBA, rows from the top, alpha premultiplied. On Vulkan a frame ends with its pixels copied out in the same submission, so this waits for nothing more |
 | `unsafe device.read_into(target, pixels, row_bytes, bgra: false)` | The same pixels written into memory the caller has: rows `row_bytes` apart, blue, green, red, alpha when `bgra` (as an X11 or Windows image of 32 bits a pixel) |
-| `device.prepare_window()` | Starts making the pipelines that draw in a window on a worker thread, as the hosts do once the device is open, so that the first frame does not make them; it waits for those not ready yet. Nothing on a device that presents in no window (Vulkan's, for now) |
+| `device.prepare_window()` | Starts making the pipelines that draw in a window on a worker thread, as the hosts do once the device is open, so that the first frame does not make them; it waits for those not ready yet. Nothing on a Vulkan device, whose pipelines are made as it opens |
+| `unsafe device.window_surface(window, mailbox: false)` | On Linux, the BSDs and Android, a `Surface`: a window this Vulkan device presents frames in through a swapchain. `window` is a `gpu.NativeWindow`: `Xlib(display, window)`, `Xcb(connection, window)`, `Wayland(display, surface)` or `Android(window)`, the C pointers and ids of a window the program made or was given. Frames wait for the display's refresh (FIFO), or with `mailbox` replace one not yet shown where the window system can (`surface.mailbox` says which). An error where the loader or driver lacks `VK_KHR_xlib_surface`, `VK_KHR_xcb_surface`, `VK_KHR_wayland_surface` or `VK_KHR_android_surface`, or `VK_KHR_swapchain`; each is optional, and nothing more is linked |
+| `device.surface(layer)` | On Apple's systems, a `Surface` of a window's `CAMetalLayer`, for a Metal device |
+| `device.present(mut frame, surface, wait: false)` | Draws a frame (finishing it) in the surface's next image, at the frame's size, and presents it, without waiting for the GPU unless `wait` (then it returns once the frame is drawn and presented). On Vulkan two frames are in flight: the frame is recorded while the one before is drawn, and is drawn in a target of the surface's, then copied into the swapchain's image (which turns RGBA into the window's order); a thread of the device's presents it, as Mesa's software presenting waits there for the frame. The swapchain is made again when the frame's size or the window's changes. A window with no image to show it in (minimized) shows nothing |
 | `gpu.Frame.new(width, height, clear:)` | What to draw, in device pixels from the top left, in order |
 | `frame.quad(rect, fill, border:, widths:, radii:)` | A rectangle: a fill, a border of four widths laid over it inside the edge, and four corner radii, antialiased |
 | `frame.shadow(rect, radii, blur, color)` | A rounded rectangle's shadow, as CSS's `box-shadow` blurs (the Gaussian's deviation is half of `blur`), computed in closed form with no blur pass |

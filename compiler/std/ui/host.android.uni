@@ -1,0 +1,761 @@
+// ---- The Android platform: `ui.run` in an app's window, drawn with Vulkan through a
+// swapchain (gpu.uni, `Device.window_surface`).
+//
+// An app made with `uni build --app --target android` has Android's own NativeActivity, whose
+// calls arrive on the app's main thread; the program runs on a thread of its own
+// (compiler/src/android_app.c). What the activity hears reaches the host here as events in a
+// queue (compiler/std/native/ui_android.c): the window made and going away, its size and edges,
+// touches and keys. The window's loop is the program's own: it waits for an event, for the
+// async loop's wake pipe, for a timer that is due, and, while something moves or a frame is due,
+// for the display's next refresh (`AChoreographer`), when the frame is drawn. At rest it waits
+// for nothing but input, and nothing is drawn.
+//
+// The window goes away while the app is in the background, and a new one comes when it is
+// back: the host lets its surface go and makes one of the new window; the program goes on
+// meanwhile, with nothing drawn and nothing moving. Turned, the window has another size, which
+// is laid out and drawn before Android shows it. Back closes what Escape closes, and leaves the
+// app when there is nothing to close.
+
+/// Whether `ui.run` opens a window on this system.
+const HAS_WINDOW = true
+/// Whether the window builds the first frame itself, once it knows its size and edges, rather
+/// than `ui.run` before it opens.
+const WINDOW_BUILDS_FIRST = true
+
+// ---- The C side (compiler/std/native/ui_android.c).
+
+extern fn uni_android_ui_open(loop_fd: i32): i32
+extern fn uni_android_ui_wait(ms: i64, refresh: i32, refresh_ns: *i64)
+extern fn uni_android_ui_now(): i64
+extern fn uni_android_ui_next(out: *f64): i32
+extern fn uni_android_ui_window(): *void
+extern fn uni_android_ui_drawn(id: i32)
+extern fn uni_android_ui_state(out: *f64)
+extern fn uni_android_ui_text(): *u8
+extern fn uni_android_ui_field(text: *u8, len: i64, from: i64, to: i64, kind: i32, enter: i32, after: i32, field: i32)
+extern fn uni_android_ui_show()
+extern fn uni_android_ui_menu(left: i32, top: i32, right: i32, bottom: i32, can: i32, asked: i32)
+extern fn uni_android_ui_no_menu()
+extern fn uni_android_ui_copy(text: *u8, len: i64)
+extern fn uni_android_ui_paste(len: *i64): *u8
+extern fn uni_android_ui_finish()
+
+// What `uni_android_ui_state` fills, in this order.
+const ST_WIDTH = 0
+const ST_HEIGHT = 1
+const ST_DENSITY = 2
+const ST_DARK = 3
+const ST_TOP = 4
+const ST_LEFT = 5
+const ST_BOTTOM = 6
+const ST_RIGHT = 7
+const ST_KEYBOARD = 8
+const ST_TEXT = 9
+const ST_STILL = 10
+const ST_COUNT = 11
+
+// Android's modifiers of a key (`AMETA_SHIFT_ON` and on).
+const META_SHIFT = 1
+const META_ALT = 2
+const META_CTRL = 4096
+const META_META = 65536
+
+// The kinds of field, as UniInput.java numbers them: what the keyboard shows and learns.
+const FIELD_NONE: i32 = 0
+const FIELD_TEXT: i32 = 1
+const FIELD_EMAIL: i32 = 2
+const FIELD_NUMBER: i32 = 3
+const FIELD_SEARCH: i32 = 4
+/// Those from here on take what is typed as it comes, rather than being edited by the keyboard.
+const FIELD_PASSWORD: i32 = 5
+const FIELD_CODE: i32 = 6
+// What Enter does in it.
+const ENTER_LINE: i32 = 0
+const ENTER_DONE: i32 = 1
+const ENTER_SEND: i32 = 2
+
+/// The focused field as the on-screen keyboard has it: its text, or none where what is typed is
+/// taken as it comes, and what is selected, in bytes.
+struct KeyboardField implements Eq {
+    path: String = ""
+    text: String = ""
+    from: i64 = 0
+    to: i64 = 0
+    kind: i32 = 0
+    enter: i32 = 0
+}
+
+struct Host {
+    rt: Runtime
+    device: shared gpu.Device
+    surface: gpu.Surface? = None
+    /// The time the runtime's clock has reached, in milliseconds of the steady clock the
+    /// display's refreshes are told in.
+    clock: f64 = 0
+    /// A frame is due at the next refresh.
+    frame_due: bool = true
+    /// On screen, where it can be seen; in the background nothing is drawn or ticks.
+    visible: bool = true
+    /// The window has had its first size, and the first frame is built.
+    opened: bool = false
+    /// The focused field as the keyboard last had it, the number it was given (another for each
+    /// field that gets the focus), and the keyboard's last edit that was taken.
+    field: KeyboardField = KeyboardField {}
+    field_number: i64 = 0
+    edit_taken: i64 = 0
+    /// Whether Android's toolbar for editing is up, and the time it was asked for last.
+    menu_up: bool = false
+    menu_asked: i64 = 0
+    /// The frames presented.
+    drawn: i64 = 0
+    /// `UNI_UI_FPS=1`: the frames presented in the second so far, when it began, when the
+    /// last was presented, and the gaps between them, printed once a second.
+    fps_on: bool = false
+    fps_since: f64 = 0
+    fps_last: f64 = 0
+    fps_gaps: List<f64> = []
+}
+
+/// Now, in milliseconds of the steady clock the display's refreshes are told in.
+fn steady_ms(): f64 {
+    unsafe {
+        return uni_android_ui_now() as f64 / 1000000
+    }
+}
+
+/// Builds what changed and lays it out again, and asks for a frame; nothing before the window
+/// has a size, when the first frame is built once.
+fn rebuild(h: shared mut Host) {
+    h.frame_due = true
+    if h.opened {
+        h.rt.rebuild()
+    }
+}
+
+/// The window Android has now, or none: the surface of the one before goes first, and with it
+/// everything that draws in it.
+fn take_window(h: shared mut Host) {
+    h.surface = None
+    unsafe {
+        const window = uni_android_ui_window()
+        if window == null {
+            return
+        }
+        if h.rt.trace {
+            _ = trace_step("window", clock_us())
+        }
+        match h.device.window_surface(gpu.NativeWindow.Android(window)) {
+            Ok(s) => h.surface = s,
+            Err(e) => eprint("ui: {e.message}"),
+        }
+    }
+    sync_state(h)
+    h.frame_due = true
+}
+
+/// The window's size, scale, edges, keyboard and dark mode, given to the runtime when they
+/// changed. Its first size builds the first frame.
+fn sync_state(h: shared mut Host) {
+    var s: List<f64> = List<f64>.filled(0, ST_COUNT)
+    unsafe {
+        uni_android_ui_state(&s[0])
+    }
+    const scale = if s[ST_DENSITY] > 0 { s[ST_DENSITY] } else { 1.0 }
+    if s[ST_WIDTH] < 1 || s[ST_HEIGHT] < 1 {
+        return
+    }
+    const width = s[ST_WIDTH] / scale
+    const height = s[ST_HEIGHT] / scale
+    const insets = Insets { top: s[ST_TOP] / scale, left: s[ST_LEFT] / scale, bottom: s[ST_BOTTOM] / scale, right: s[ST_RIGHT] / scale }
+    const keyboard = s[ST_KEYBOARD] / scale
+    const dark = s[ST_DARK] != 0
+    const still = s[ST_STILL] != 0
+    const larger = if s[ST_TEXT] > 0 { s[ST_TEXT] } else { 1.0 }
+    const was = h.rt.safe_area
+    const same_edges = insets.top == was.top && insets.left == was.left && insets.bottom == was.bottom && insets.right == was.right
+    if h.opened && width == h.rt.width && height == h.rt.height && scale == h.rt.texts.scale && same_edges && keyboard == h.rt.keyboard && dark == h.rt.dark && still == h.rt.reduce_motion && larger == h.rt.text_scale {
+        return
+    }
+    if h.rt.trace {
+        _ = trace_step("window_state", clock_us(), " size={s[ST_WIDTH]}x{s[ST_HEIGHT]} scale={scale} top={insets.top} bottom={insets.bottom} keyboard={keyboard} dark={dark} text={larger}")
+    }
+    h.rt.width = width
+    h.rt.height = height
+    h.rt.texts.scale = scale
+    h.rt.dark = dark
+    h.rt.reduce_motion = still
+    h.rt.text_scale = larger
+    set_safe_area(mut h.rt, insets)
+    set_keyboard(mut h.rt, keyboard)
+    if !h.opened {
+        h.opened = true
+        h.rt.sized = true
+        h.rt.fingers = true
+    }
+    rebuild(h)
+}
+
+/// The app went into the background, or came back: nothing is drawn or ticks while it is away.
+fn set_visible(h: shared mut Host, on: bool) {
+    if on == h.visible {
+        return
+    }
+    h.visible = on
+    if on {
+        h.clock = math.max(h.clock, steady_ms())
+        h.frame_due = true
+    } else {
+        set_active(h, false)
+    }
+}
+
+/// The window has the focus, or not: `Window(on_active:)` hears of it.
+fn set_active(h: shared mut Host, on: bool) {
+    if on != h.rt.active {
+        h.rt.set_active(on)
+        rebuild(h)
+    }
+}
+
+/// Takes what the activity said since the last turn, in order, and gives the number of the last
+/// redraw asked for, or 0.
+fn take_events(h: shared mut Host): i32 {
+    var redraw: i32 = 0
+    var e: List<f64> = [0, 0, 0, 0, 0, 0]
+    while true {
+        var have: i32 = 0
+        unsafe {
+            have = uni_android_ui_next(&e[0])
+        }
+        if have == 0 {
+            return redraw
+        }
+        const kind = e[0] as i64
+        const id = e[1] as i64
+        const scale = h.rt.texts.scale
+        const x = e[2] / scale
+        const y = e[3] / scale
+        // What happened, as `EV_WINDOW` and on number it in ui_android.c.
+        match kind {
+            // The window was made, or goes away.
+            1 => take_window(h),
+            // Its size, its edges, the keyboard or the configuration changed.
+            2 => sync_state(h),
+            // A frame is wanted now.
+            3 => redraw = id as i32,
+            // A finger went down.
+            4 => {
+                touch_down(mut h.rt, id, x, y)
+                rebuild(h)
+            }
+            // Moved.
+            5 => {
+                touch_move(mut h.rt, id, x, y)
+                rebuild(h)
+            }
+            // Was lifted.
+            6 => {
+                touch_up(mut h.rt, id, x, y)
+                rebuild(h)
+                // A tap in the field that has the keyboard, which Back may have put away.
+                if const f = find(h.rt.tree, h.rt.focus) {
+                    if f.path == h.field.path && h.field.kind != FIELD_NONE && f.frame.contains(x, y) {
+                        unsafe {
+                            uni_android_ui_show()
+                        }
+                    }
+                }
+            }
+            // The system took the fingers.
+            7 => {
+                touch_cancel(mut h.rt)
+                rebuild(h)
+            }
+            // Back.
+            8 => go_back(h),
+            // A key.
+            9 => {
+                take_key(h, id, e[2] as i64, e[3] as i64)
+                rebuild(h)
+            }
+            // The focus came or went.
+            10 => set_active(h, id != 0),
+            // The app came on screen, or left it.
+            11 => set_visible(h, id != 0),
+            // The keyboard edited the field.
+            12 => {
+                const s = event_text(e[5] as i64)
+                take_typed(h, s, e[2] as i64, e[3] as i64, id, e[4] as i64)
+            }
+            // Text typed where it is taken as it comes.
+            13 => {
+                h.rt.type_text(event_text(e[5] as i64))
+                h.rt.grip.menu = false
+                rebuild(h)
+            }
+            // The toolbar for editing went by itself.
+            14 => if id == h.menu_asked {
+                h.menu_up = false
+                if h.rt.grip.menu {
+                    h.rt.grip.menu = false
+                    h.rt.grip.gone_at = h.rt.now
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The text of the event taken last, `len` bytes of it.
+fn event_text(len: i64): String {
+    unsafe {
+        return text_at(uni_android_ui_text(), len)
+    }
+}
+
+/// `len` bytes of text in the C side's memory, as a string of the program's.
+unsafe fn text_at(from: *u8, len: i64): String {
+    var bytes = List<u8>.filled(0, math.max(len, 0))
+    for i in 0..bytes.len {
+        bytes[i] = from[i]
+    }
+    return String.from_utf8_lossy(bytes)
+}
+
+/// The focused field as the keyboard has it now, after its edit `serial`: the text and what is
+/// selected become the field's, as one edit of typing. An edit of a field that has lost the
+/// focus since comes too late.
+fn take_typed(h: shared mut Host, own s: String, from: i64, to: i64, serial: i64, number: i64) {
+    h.edit_taken = serial
+    if number != h.field_number || h.field.kind == FIELD_NONE {
+        return
+    }
+    const f = find(h.rt.tree, h.rt.focus) ?? return
+    if f.path != h.field.path {
+        return
+    }
+    // What is typed takes the toolbar away.
+    h.rt.grip.menu = false
+    h.field.text = s.copy()
+    h.field.from = from
+    h.field.to = to
+    h.rt.caret_since = h.rt.now
+    h.rt.apply_edit(f.copy(), text.Edit { text: s, selection: text.Selection { anchor: from, focus: to } }, Typing)
+    rebuild(h)
+}
+
+/// Back: what Escape closes here is closed, and the app is left when nothing is.
+fn go_back(h: shared mut Host) {
+    if takes_escape(h.rt) {
+        h.rt.key("escape")
+        rebuild(h)
+        return
+    }
+    unsafe {
+        uni_android_ui_finish()
+    }
+}
+
+/// Whether Escape closes or does something as the window is: an open menu, popover or dialog,
+/// or a binding around the focus.
+fn takes_escape(rt: Runtime): bool {
+    if rt.menus.len > 0 || top_modal(rt) != None {
+        return true
+    }
+    const scopes = key_scopes(rt)
+    for s in scopes {
+        for k in s.keys {
+            if k.chord == "escape" {
+                return true
+            }
+        }
+    }
+    const (action, longer) = keymap_action(rt, scopes, "escape")
+    return action != None || longer
+}
+
+/// A key pressed, on a keyboard that sends keys rather than text: its name as a chord, or the
+/// character it types. Ctrl stands for the chords' `cmd`, as Android's shortcuts have it, except
+/// in a terminal, where it is itself.
+fn take_key(h: shared mut Host, code: i64, meta: i64, c: i64) {
+    // The keys that say what they do, and a keyboard's buttons that stand for them.
+    const does: EditAction? = match code {
+        277 => Some(Cut),
+        278 => Some(Copy),
+        279 => Some(Paste),
+        -1 => Some(SelectAll),
+        _ => None,
+    }
+    if const what = does {
+        edit(mut h.rt, what)
+        return
+    }
+    const name: str = match code {
+        4 => "",
+        19 => "up",
+        20 => "down",
+        21 => "left",
+        22 => "right",
+        23 | 66 | 160 => "enter",
+        61 => "tab",
+        67 => "backspace",
+        92 => "pageup",
+        93 => "pagedown",
+        111 => "escape",
+        112 => "delete",
+        122 => "home",
+        123 => "end",
+        _ => "",
+    }
+    const shift = meta & META_SHIFT != 0
+    const alt = meta & META_ALT != 0
+    const ctrl = meta & META_CTRL != 0
+    const cmd = meta & META_META != 0
+    const typed = if c > 31 && c != 127 { Some(c as char) } else { None }
+    if name.len == 0 && !ctrl && !cmd {
+        if const t = typed {
+            h.rt.type_text("{t}")
+        }
+        return
+    }
+    var key: String = name.copy()
+    if key.len == 0 {
+        // The key's own letter: with Ctrl held, Android's map gives none.
+        if code >= 29 && code <= 54 {
+            key = "abcdefghijklmnopqrstuvwxyz"[code - 29..code - 28].copy()
+        } else if code >= 7 && code <= 16 {
+            key = "{code - 7}"
+        } else if const t = typed {
+            key = "{t}"
+        } else {
+            return
+        }
+    }
+    const f = find(h.rt.tree, h.rt.focus)
+    const in_terminal = if const n = f { n.kind == Terminal } else { false }
+    const control = if !ctrl { "" } else if in_terminal { "ctrl-" } else { "cmd-" }
+    h.rt.key("{control}{if alt { "alt-" } else { "" }}{if shift { "shift-" } else { "" }}{if cmd && !ctrl { "cmd-" } else { "" }}{key}")
+}
+
+/// The window as it is now, in its surface's next image.
+fn draw_window(h: shared mut Host) {
+    if !h.opened || h.surface == None {
+        return
+    }
+    h.frame_due = false
+    const scale = h.rt.texts.scale
+    const w = math.round(h.rt.width * scale) as i64
+    const ht = math.round(h.rt.height * scale) as i64
+    if w < 1 || ht < 1 {
+        return
+    }
+    var scene = h.rt.paint()
+    const device = h.device
+    var since = if h.rt.trace { clock_us() } else { 0 }
+    if const e = device.upload(mut h.rt.glyphs.alpha).err() {
+        eprint("ui: {e.message}")
+    }
+    if const e = device.upload(mut h.rt.glyphs.color).err() {
+        eprint("ui: {e.message}")
+    }
+    if const e = send_frames(mut h.rt, device, mut scene).err() {
+        eprint("ui: {e.message}")
+    }
+    if h.rt.trace {
+        since = trace_step("upload", since)
+    }
+    var frame = gpu.Frame.new(w, ht)
+    draw(scene, mut frame, scale: scale)
+    if h.rt.trace {
+        frame.finish()
+        _ = trace_step("draw", since, " size={w}x{ht}")
+    }
+    if const s = h.surface {
+        match device.present(mut frame, s) {
+            Ok(stats) => h.rt.rendered = stats,
+            Err(e) => eprint("ui: {e.message}"),
+        }
+    }
+    h.drawn += 1
+    // `UNI_UI_FIRST_FRAME=1`: the line benchmarks wait for, once the first frame is presented.
+    if h.drawn == 1 && (os.env("UNI_UI_FIRST_FRAME") ?? "") == "1" {
+        print("FIRST_FRAME")
+        io.flush()
+    }
+    if h.rt.trace && h.drawn == 1 {
+        _ = trace_step("first_frame", clock_us())
+    }
+    if h.fps_on {
+        count_frame(h)
+    }
+}
+
+/// A frame presented, counted for `UNI_UI_FPS=1`: once a second, a line with how many there
+/// were, the rate, and the 99th percentile of the gaps between them, for benchmarks.
+fn count_frame(h: shared mut Host) {
+    const now = steady_ms()
+    if h.fps_since == 0 {
+        h.fps_since = now
+        h.fps_last = now
+        return
+    }
+    h.fps_gaps.push(now - h.fps_last)
+    h.fps_last = now
+    const span = now - h.fps_since
+    if span < 1000 {
+        return
+    }
+    var gaps = h.fps_gaps.copy()
+    gaps.sort()
+    var at = (gaps.len as f64 * 0.99) as i64
+    if at > gaps.len - 1 {
+        at = gaps.len - 1
+    }
+    const p99 = gaps[at]
+    print("BENCH fps={gaps.len as f64 * 1000 / span:.1} frames={gaps.len} ms={span:.1} p99_ms={p99:.2}")
+    io.flush()
+    h.fps_since = now
+    h.fps_gaps.clear()
+}
+
+/// Tells the keyboard of the focused field when it is not as the keyboard has it: the focus
+/// moved, or the program or a tap changed its text or what is selected. The keyboard comes up
+/// with a field and goes when none has the focus.
+fn sync_keyboard(h: shared mut Host) {
+    const now = keyboard_field(mut h.rt)
+    if now == h.field {
+        return
+    }
+    if now.path != h.field.path || now.kind == FIELD_NONE {
+        h.field_number += 1
+    }
+    unsafe {
+        const bytes = now.text.bytes().to_list()
+        const at: *u8 = if bytes.len > 0 { &bytes[0] } else { null }
+        uni_android_ui_field(at, bytes.len, now.from, now.to, now.kind, now.enter, h.edit_taken as i32, h.field_number as i32)
+    }
+    h.field = now
+}
+
+/// Shows Android's toolbar for editing, or takes it away, as the finger and the text have it.
+fn sync_menu(h: shared mut Host) {
+    if !h.rt.grip.menu {
+        if h.menu_up {
+            h.menu_up = false
+            unsafe {
+                uni_android_ui_no_menu()
+            }
+        }
+        return
+    }
+    if h.menu_asked == h.rt.grip.asked {
+        return
+    }
+    h.menu_asked = h.rt.grip.asked
+    h.menu_up = true
+    // As UniInput.java numbers them. Android has no word of its own for selecting one word.
+    var can = 0
+    for what in edit_actions(h.rt) {
+        can += match what {
+            Cut => 1,
+            Copy => 2,
+            Paste => 4,
+            Select => 0,
+            SelectAll => 8,
+        }
+    }
+    const r = edit_rect(mut h.rt)
+    const scale = h.rt.texts.scale
+    unsafe {
+        uni_android_ui_menu((r.x * scale) as i32, (r.y * scale) as i32, math.ceil((r.x + r.width) * scale) as i32, math.ceil((r.y + r.height) * scale) as i32, can as i32, h.menu_asked as i32)
+    }
+}
+
+/// The focused field for the keyboard, of kind `FIELD_NONE` when nothing that has the focus
+/// takes text. Its text is there for fields that the keyboard edits.
+fn keyboard_field(mut rt: Runtime): KeyboardField {
+    if !editing(rt) {
+        return KeyboardField {}
+    }
+    const f = find(rt.tree, rt.focus) ?? return KeyboardField {}
+    if f.kind != TextField && f.kind != TextArea {
+        return KeyboardField { path: f.path.copy(), kind: FIELD_CODE, enter: ENTER_LINE }
+    }
+    const kind = match f.style.field {
+        Plain => FIELD_TEXT,
+        Email => FIELD_EMAIL,
+        Password => FIELD_PASSWORD,
+        Number => FIELD_NUMBER,
+        Search => FIELD_SEARCH,
+    }
+    const enter = if f.kind == TextField { ENTER_DONE } else if f.style.enter_sends { ENTER_SEND } else { ENTER_LINE }
+    if kind == FIELD_PASSWORD {
+        return KeyboardField { path: f.path.copy(), kind: kind, enter: enter }
+    }
+    const st = rt.field_state(f)
+    return KeyboardField { path: f.path.copy(), text: f.text.copy(), from: st.sel.start(), to: st.sel.end(), kind: kind, enter: enter }
+}
+
+/// Whether the focus is in something that takes text, as on macOS.
+fn editing(rt: Runtime): bool {
+    const f = find(rt.tree, rt.focus) ?? return false
+    if f.kind == Editor {
+        return !f.style.disabled
+    }
+    if f.kind == Terminal {
+        return f.change >= 0 && !f.style.disabled
+    }
+    return (f.kind == TextField || f.kind == TextArea) && f.change >= 0 && !f.style.disabled
+}
+
+/// One turn of the window's loop, its time moved on to `to` (milliseconds of the steady clock):
+/// the async loop's work, then the runtime's time, and at a refresh (`frame`) the frame if one
+/// is due. Between refreshes, while something moves, time waits for the next one, which moves it
+/// on. Gives how long the loop may then wait, in milliseconds, or a negative number for as long
+/// as nothing happens.
+fn turn(h: shared mut Host, to: f64, frame: bool): f64 {
+    var next: i64 = 0
+    unsafe {
+        next = __objc<i64>(c"loop:turn")
+    }
+    var built = false
+    if h.rt.deliver_finished() {
+        rebuild(h)
+        built = true
+    }
+    const was_moving = animating(h.rt) && h.visible
+    if frame || !was_moving {
+        const dt = math.max(to - h.clock, 0.0)
+        h.clock = math.max(h.clock, to)
+        if was_moving {
+            h.rt.advance(math.min(dt, 100.0))
+            h.frame_due = true
+        } else {
+            h.rt.now += dt
+            const shown = h.rt.tip.shown
+            const keys = h.rt.pending_keys.len
+            tick_tooltip(mut h.rt)
+            tick_touch(mut h.rt)
+            tick_sequence(mut h.rt)
+            if tick_caret(mut h.rt) {
+                h.frame_due = true
+            }
+            if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
+                rebuild(h)
+                built = true
+            }
+        }
+    }
+    if frame && h.frame_due {
+        draw_window(h)
+    }
+    sync_keyboard(h)
+    sync_menu(h)
+    if built {
+        return 0
+    }
+    var wait = next as f64
+    if animating(h.rt) && h.visible && h.surface != None {
+        // The next refresh comes sooner than anything else is due, and moves time on.
+        return wait
+    }
+    if h.rt.pending_keys.len > 0 {
+        wait = soonest(wait, SEQUENCE_MS - (h.rt.now - h.rt.pending_since))
+    }
+    if const w = touch_wait(h.rt) {
+        wait = soonest(wait, w)
+    }
+    if const w = bars_wait(h.rt) {
+        wait = soonest(wait, w)
+    }
+    if const w = caret_wait(h.rt) {
+        wait = soonest(wait, w)
+    }
+    return wait
+}
+
+/// The sooner of two waits, where a negative one is no wait at all.
+fn soonest(a: f64, b: f64): f64 {
+    if a < 0 {
+        return math.max(b, 0.0)
+    }
+    return math.max(math.min(a, b), 0.0)
+}
+
+/// Android's clipboard, as the runtime's: text. Files, pictures and rich text stay with the
+/// program that copies them.
+struct AndroidClipboard implements Clipboard {
+    pub fn read_text(self): String? {
+        var len: i64 = 0
+        unsafe {
+            const at = uni_android_ui_paste(&len)
+            if at == null {
+                return None
+            }
+            return text_at(at, len)
+        }
+    }
+
+    pub fn write_text(self, text: str) {
+        const bytes = text.bytes().to_list()
+        unsafe {
+            uni_android_ui_copy(if bytes.len > 0 { &bytes[0] } else { null }, bytes.len)
+        }
+    }
+
+    pub fn read(self): ClipContent {
+        return ClipContent { text: self.read_text() }
+    }
+
+    pub fn write(self, content: ClipContent) {
+        if const t = content.text {
+            self.write_text(t)
+        } else if const u = content.url {
+            self.write_text(u)
+        }
+    }
+}
+
+/// Runs the window until the program closes it, or Android ends the app.
+@blocking
+fn run_window(own rt: Runtime): Result<void> {
+    const device = gpu.open()?
+    const h = shared mut Host { rt: rt, device: shared device }
+    h.fps_on = (os.env("UNI_UI_FPS") ?? "") == "1"
+    unsafe {
+        if uni_android_ui_open(__objc<i64>(c"loop:fd") as i32) != 0 {
+            return error("there is no window here: an app made with `uni build --app --target android` has one")
+        }
+    }
+    h.rt.clipboard = Box.new(AndroidClipboard {})
+    h.rt.caret_blinks = true
+    h.clock = steady_ms()
+    var wait = 0.0
+    while !h.rt.has_ended() {
+        // The display's refresh is waited for only while there is something to draw in.
+        const refresh = h.opened && h.visible && h.surface != None && (h.frame_due || animating(h.rt))
+        var at: i64 = 0
+        unsafe {
+            uni_android_ui_wait(if wait < 0 { -1 } else { math.ceil(wait) as i64 }, if refresh { 1 } else { 0 }, &at)
+        }
+        // From rest, the time it rested passes before what came is built: what starts moving
+        // now moves from now.
+        if !(h.visible && animating(h.rt)) {
+            const now = steady_ms()
+            if now > h.clock {
+                h.rt.now += now - h.clock
+                h.clock = now
+            }
+        }
+        const redraw = take_events(h)
+        wait = turn(h, if at > 0 { at as f64 / 1000000 } else { steady_ms() }, at > 0)
+        if redraw > 0 {
+            // Android waits with the window's new size, or with showing it, for this frame.
+            draw_window(h)
+            unsafe {
+                uni_android_ui_drawn(redraw)
+            }
+        }
+    }
+    return
+}

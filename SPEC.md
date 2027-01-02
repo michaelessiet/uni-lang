@@ -3272,6 +3272,17 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
   `ANDROID_USER_HOME`), or with `[app.android] keystore` and `key_alias`, the
   keystore's password from `UNI_ANDROID_KEYSTORE_PASSWORD`. `--static`,
   `--sign`, `--dmg` and `--notarize` are refused. <!--§19/app-android-->
+- In such an app a window of `ui` is the whole screen: what is drawn reaches
+  its edges, under the system's bars, and the root's content stays clear of
+  them, of a camera in the screen and of the keyboard. Turning the phone, going
+  away and coming back lay the same window out again with its state kept. Back
+  closes what is open, and then leaves the app. <!--§19/app-android-window-->
+- Touches, flicks and Android's keyboards work the controls as on iOS, and text
+  the bundled fonts have no shape for is drawn with the system's fonts, emoji
+  in their colours. <!--§19/app-android-hands-->
+- A finger held on text in such an app brings Android's own toolbar for editing,
+  and the program hears how large the person reads and whether they asked for no
+  animations. <!--§19/app-android-editing-->
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,

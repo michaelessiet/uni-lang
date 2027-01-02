@@ -1,5 +1,6 @@
 // ---- The system's fonts, on systems where they are not found yet: a window there sets text
-// in the bundled fonts. On macOS, system_fonts.macos.uni stands in for this file.
+// in the bundled fonts. On Apple's systems system_fonts.apple.uni stands in for this file, and
+// on Android system_fonts.android.uni.
 
 /// A typesetter with the system's fonts, the way a window on macOS sets text: SF Pro, then
 /// faces CoreText finds as text needs them. Fonts added to its `fonts` come after SF Pro and

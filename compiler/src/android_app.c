@@ -13,10 +13,11 @@
    destroyed it: ending it while the activity is still showing would look to Android like a
    crash, and Android would open the app again.
 
-   Meanwhile the main thread paints the window black, so that Android shows it, and takes the
-   window's input, as Android requires of every app: an event left unanswered for five seconds
-   is "App isn't responding". Back finishes the activity;
-   the program is then sent SIGTERM, as closing a terminal sends a command-line program a
+   Meanwhile the main thread takes the window's input, as Android requires of every app: an
+   event left unanswered for five seconds is "App isn't responding". A program with `std ui`
+   draws in the window and hears its touches and keys (std/native/ui_android.c, which this calls
+   where the program has it); in any other, the main thread paints the window black, so that
+   Android shows it, and Back finishes the activity. When the activity is closed the program is then sent SIGTERM, as closing a terminal sends a command-line program a
    signal, so a program that listens for `signal.Terminate` can finish what it is doing. An
    activity that Android makes again without the app closing (a change of configuration the
    manifest does not list) finds the program still running. */
@@ -36,6 +37,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -253,6 +255,11 @@ static void uni_android_settle(int ms) {
 
 int main(int argc, char **argv);
 
+/* What std/native/ui_android.c has for the activity: null in a program without `std ui`. */
+__attribute__((weak)) void uni_android_ui_created(ANativeActivity *activity);
+__attribute__((weak)) void uni_android_ui_destroyed(ANativeActivity *activity);
+__attribute__((weak)) int uni_android_ui_input(ANativeActivity *activity, const AInputEvent *event);
+
 /* The activity showing now, if any. Guarded by `uni_android_lock`, as is `ending`. */
 static ANativeActivity *uni_android_activity;
 static int uni_android_ending;
@@ -311,6 +318,7 @@ static int uni_android_finishing(ANativeActivity *activity) {
 }
 
 static void uni_android_destroyed(ANativeActivity *activity) {
+    if (uni_android_ui_destroyed) uni_android_ui_destroyed(activity);
     pthread_mutex_lock(&uni_android_lock);
     if (uni_android_activity == activity) uni_android_activity = NULL;
     int ending = uni_android_ending;
@@ -323,8 +331,8 @@ static void uni_android_destroyed(ANativeActivity *activity) {
     kill(getpid(), SIGTERM);
 }
 
-/* Answers the window's input. Back finishes the activity; everything else is left to Android
-   (volume keys still work) until the `ui` layer draws in the window and takes touch. */
+/* Answers the window's input: the program's window takes what it handles, and without one Back
+   finishes the activity. Everything else is left to Android (volume keys still work). */
 static int uni_android_input(int fd, int events, void *data) {
     (void)fd;
     (void)events;
@@ -333,7 +341,9 @@ static int uni_android_input(int fd, int events, void *data) {
     while (AInputQueue_getEvent(queue, &event) >= 0) {
         if (AInputQueue_preDispatchEvent(queue, event)) continue;
         int handled = 0;
-        if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY && AKeyEvent_getKeyCode(event) == AKEYCODE_BACK) {
+        if (uni_android_ui_input && uni_android_activity && uni_android_ui_input(uni_android_activity, event)) {
+            handled = 1;
+        } else if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY && AKeyEvent_getKeyCode(event) == AKEYCODE_BACK) {
             handled = 1;
             if (AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_UP) {
                 pthread_mutex_lock(&uni_android_lock);
@@ -357,7 +367,8 @@ static void uni_android_input_destroyed(ANativeActivity *activity, AInputQueue *
 }
 
 /* Paints the window black. Android shows a window, and sends it touch and keys, only once
-   something has been drawn in it; until the `ui` layer draws there, this is all that is. */
+   something has been drawn in it; a program with `std ui` draws there itself, and has to be the
+   only one that does (a window once locked to be painted here takes no swapchain). */
 static void uni_android_paint(ANativeActivity *activity, ANativeWindow *window) {
     (void)activity;
     ANativeWindow_setBuffersGeometry(window, 0, 0, WINDOW_FORMAT_RGBX_8888);
@@ -391,15 +402,32 @@ static void uni_android_temp(const char *own) {
     if (mkdir(path, 0700) == 0 || errno == EEXIST) setenv("TMPDIR", path, 0);
 }
 
+/* Environment variables for the next time the app opens, where nothing starts it from a shell:
+   `adb shell setprop debug.uni.env UNI_UI_TRACE=1,UNI_UI_FPS=1`. */
+static void uni_android_environment(void) {
+    char all[PROP_VALUE_MAX] = "";
+    __system_property_get("debug.uni.env", all);
+    for (char *rest = all, *one; (one = strsep(&rest, ","));) {
+        char *is = strchr(one, '=');
+        if (!is) continue;
+        *is = 0;
+        setenv(one, is + 1, 1);
+    }
+}
+
 __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t saved_size) {
     (void)saved;
     (void)saved_size;
     activity->callbacks->onDestroy = uni_android_destroyed;
     activity->callbacks->onInputQueueCreated = uni_android_input_created;
     activity->callbacks->onInputQueueDestroyed = uni_android_input_destroyed;
-    activity->callbacks->onNativeWindowCreated = uni_android_paint;
-    activity->callbacks->onNativeWindowResized = uni_android_paint;
-    activity->callbacks->onNativeWindowRedrawNeeded = uni_android_paint;
+    if (uni_android_ui_created) {
+        uni_android_ui_created(activity);
+    } else {
+        activity->callbacks->onNativeWindowCreated = uni_android_paint;
+        activity->callbacks->onNativeWindowResized = uni_android_paint;
+        activity->callbacks->onNativeWindowRedrawNeeded = uni_android_paint;
+    }
     pthread_mutex_lock(&uni_android_lock);
     uni_android_activity = activity;
     static int started;
@@ -410,6 +438,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     pthread_mutex_unlock(&uni_android_lock);
     if (again) return;
     uni_android_assets = activity->assetManager;
+    uni_android_environment();
     /* Files the program writes go in the app's own folder; the current folder is `/`. */
     if (activity->internalDataPath) {
         mkdir(activity->internalDataPath, 0700);
